@@ -641,9 +641,12 @@ class ForumIssues(commands.Cog):
             backlog = []
             for n in sorted(set(prs) - set(p.get("prs", []))):
                 async for page in gh.pages(repo, f"/issues/{n}/comments"):
-                    # The time bound matters when the baseline cursor was 0: the sweep never saw older comments.
+                    # The time bound matters when the baseline cursor was 0: the sweep never saw older comments,
+                    # so nothing from before the baseline gets in. With a cursor the ID bound already keeps history
+                    # out, and the minute of slack covers this host's clock running ahead of GitHub's.
+                    slack = 60 if p["swept"] else 0
                     backlog += [c for c in page if p["swept"] < c["id"] <= swept
-                                and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 60]
+                                and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - slack]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
                 p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, max(since, p.get("swept_since", 0))

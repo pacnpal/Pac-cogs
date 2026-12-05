@@ -143,6 +143,10 @@ jobs:
             merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY%%/*}:$BRANCH&state=closed" \
               --jq 'map(select(.merged_at != null)) | length')
             [ "$merged" = 0 ] || BRANCH="claude/issue-$NUMBER-$GITHUB_RUN_ID"
+          elif [ -n "$BRANCH" ]; then
+            # A pull request that merged or closed while this waited gets a reply and no push.
+            state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .state)
+            [ "$state" = open ] || BRANCH=""
           fi
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           if [ -n "$BRANCH" ]; then
@@ -177,7 +181,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             THREAD: ${{ github.event.issue.pull_request != null && 'pull request' || 'issue' }} #${{ github.event.issue.number }}
-            BRANCH: ${{ steps.checkout.outputs.branch || 'none, the pull request is from a fork' }}
+            BRANCH: ${{ steps.checkout.outputs.branch || 'none, the pull request is from a fork or no longer open' }}
 
             You are this project's support bot. Never mention Claude, Anthropic, AI model names or the
             tools you run on, in comments, commits, branch names or pull requests, and never sign a
