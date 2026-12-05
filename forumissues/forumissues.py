@@ -645,10 +645,14 @@ class ForumIssues(commands.Cog):
             p.pop("swept_since", None)
             await self.save(p)
         if p.get("reopening"):
-            if is_open:
+            # Open again, but only the timeline says who reopened it: a maintainer's reopen gets no note from us.
+            events = await gh.timeline(repo, p["issue_number"]) if is_open else []
+            reopens = [e for e in events if e.get("event") == "reopened"]
+            by = ((reopens[-1].get("actor") or {}).get("login") or "").lower() if reopens else ""
+            if by and by == f"{await gh.app_slug()}[bot]".lower():
                 self.reopen_done(p)  # the PATCH landed but its answer was lost
             else:
-                del p["reopening"]  # still closed: the branch below tries again if the closure is fresh
+                del p["reopening"]  # still closed (the branch below tries again if fresh), or reopened by someone else
             await self.save(p)
         if p.get("reopen_note"):
             await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
@@ -656,8 +660,9 @@ class ForumIssues(commands.Cog):
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
         w = p.get("waiting")
-        if w and not w.get("closing") and not forum.get("confirm"):
-            p["waiting"] = None  # confirm was turned off; a clock left running would close it on turning back on
+        if w and not w.get("closing") and not (forum.get("confirm") and is_open):
+            # Confirm turned off, or a maintainer closed it: a clock left running would close it on a reopen.
+            p["waiting"] = None
             await self.save(p)
         elif w and (w.get("closing") or is_open):
             await self.nudge(gh, p, forum, w, is_open)
@@ -1151,12 +1156,16 @@ class ForumIssues(commands.Cog):
 
     async def to_discord(self, p: dict, forum: dict) -> None:
         while p.get("to_mods"):
-            channel = self.bot.get_channel(int(forum.get("mod_channel") or 0))
+            cid = forum.get("mod_channel")
+            channel = await self.channel(cid) if cid else None  # fetched when it isn't cached
             if isinstance(channel, discord.abc.Messageable):
                 try:
                     await channel.send(p["to_mods"][0], suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
                 except discord.HTTPException:  # dropped, so a mod channel the bot can't post in never stalls the post
                     log.exception("could not send a held GitHub comment for forum post %s", p["thread_id"])
+            elif cid:
+                log.warning("held a GitHub comment for forum post %s; mod channel %s is gone or the bot can't see it",
+                            p["thread_id"], cid)
             else:
                 log.warning("held a GitHub comment for forum post %s; set a mod channel with fi modchannel to see "
                             "held comments", p["thread_id"])
