@@ -693,9 +693,13 @@ class ForumIssues(commands.Cog):
         await self.save(p)
 
     async def react(self, p: dict, message_id: Union[int, str]) -> None:
-        thread = await self.post_thread(p)
         try:
+            thread = await self.post_thread(p)
             await thread.get_partial_message(int(message_id)).add_reaction("\N{EYES}")
+        except Gone:
+            raise  # a deleted post counts toward dropping it, like everywhere else
+        except Pending as e:
+            log.info("could not add 👀 in thread %s: %s", p["thread_id"], e)
         except discord.HTTPException as e:
             # Only a courtesy: a missing permission, a deleted message or an archived post mustn't hold up the rest.
             log.info("could not add 👀 in thread %s: %s", p["thread_id"], discord_hint(e))
