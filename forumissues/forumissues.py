@@ -856,12 +856,16 @@ class ForumIssues(commands.Cog):
 
     async def to_discord(self, p: dict, forum: dict) -> None:
         while p.get("to_mods"):
-            channel = self.bot.get_channel(int(forum.get("mod_channel") or 0))
+            cid = forum.get("mod_channel")
+            channel = await self.channel(cid) if cid else None  # fetched when it isn't cached
             if isinstance(channel, discord.abc.Messageable):
                 try:
                     await channel.send(p["to_mods"][0], suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
                 except discord.HTTPException:  # dropped, so a mod channel the bot can't post in never stalls the post
                     log.exception("could not send a held GitHub comment for forum post %s", p["thread_id"])
+            elif cid:
+                log.warning("held a GitHub comment for forum post %s; mod channel %s is gone or the bot can't see it",
+                            p["thread_id"], cid)
             else:
                 log.warning("held a GitHub comment for forum post %s; set a mod channel with fi modchannel to see "
                             "held comments", p["thread_id"])
