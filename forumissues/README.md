@@ -24,7 +24,7 @@ The resolved notice carries a **Still broken** button. For 14 days after the clo
 
 ## Showing where each report stands
 
-`[p]fi statustags #forum true` keeps one status tag on each post, so anyone browsing the forum sees where a report is without opening it. Create the forum tags you want first. The cog matches them by name, ignoring case, spaces, punctuation and emoji:
+`[p]fi statustags #forum true` keeps one status tag on each post, so anyone browsing the forum sees where a report is without opening it. Create the forum tags you want first, named as below. The cog matches the whole name, ignoring case, spaces, punctuation and emoji, so "✅ Resolved" works and "Resolved in v2" doesn't. The fourth can also be just "Fix ready":
 
 - **Open**: the issue is open.
 - **Needs info**: the issue has a label named "needs info".

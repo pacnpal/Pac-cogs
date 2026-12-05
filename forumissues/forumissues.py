@@ -88,6 +88,12 @@ def squash(name: str) -> str:
     return re.sub(r"[^a-z]", "", name.lower())
 
 
+def status_tag(key: str, named: dict) -> Any:
+    """The forum tag for a STATUS_TAGS key, from tags keyed by squashed name. Exact names only, so a
+    poster's "Open source" tag is neither taken for Open nor removed."""
+    return named.get(key) or named.get(squash(STATUS_TAGS[key]))
+
+
 def status(p: dict) -> str:
     """Where p's report stands, as a STATUS_TAGS key."""
     state, reason, needs_info = p.get("issue_state") or ("open", None, False)
@@ -719,12 +725,9 @@ class ForumIssues(commands.Cog):
             return
         named = {squash(t.name): t for t in forum.available_tags}
 
-        def find(key: str) -> Optional[discord.ForumTag]:
-            # Exact names only, so a poster's "Open source" tag is neither taken for Open nor removed.
-            return named.get(key) or named.get(squash(STATUS_TAGS[key]))
-        ours = {find(k) for k in STATUS_TAGS} - {None}
+        ours = {status_tag(k, named) for k in STATUS_TAGS} - {None}
         tags = [t for t in thread.applied_tags if t not in ours]
-        new = find(want)
+        new = status_tag(want, named)
         if new:
             tags = tags[:4] + [new]
         if set(tags) != set(thread.applied_tags):
@@ -1475,8 +1478,8 @@ class ForumIssues(commands.Cog):
                 forums[str(forum.id)]["status_tags"] = enabled
         if not enabled:
             return await ctx.send(f"Status tags off for {forum.mention}. Tags already on posts stay.")
-        have = {squash(t.name) for t in forum.available_tags}
-        missing = [n for k, n in STATUS_TAGS.items() if not any(h.startswith(k) for h in have)]
+        named = {squash(t.name): t for t in forum.available_tags}
+        missing = [n for k, n in STATUS_TAGS.items() if not status_tag(k, named)]
         await ctx.send(f"Status tags on for {forum.mention}."
                        + (f" The forum has no tag for: {', '.join(missing)}. Add those tags to use them." if missing else ""))
 
