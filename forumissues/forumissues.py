@@ -850,6 +850,8 @@ class ForumIssues(commands.Cog):
     def redacted(self, p: dict, author: Any, mid: Any, kinds: List[str]) -> None:
         """Tells the author what was left out of the GitHub copy, since it's still in their message.
         Once per kind per message: edits and batch re-renders redact again but don't repeat the notice."""
+        if not kinds:
+            return  # nothing to record, so a clean message adds nothing to the saved post
         told = p.setdefault("warned", {}).setdefault(str(mid), [])
         new = [k for k in dict.fromkeys(kinds) if k not in told]
         if new:
@@ -932,8 +934,9 @@ class ForumIssues(commands.Cog):
     async def attachments(self, gh: GitHubApp, p: dict, url: str,
                           files: List[discord.Attachment]) -> Tuple[str, List[str]]:
         """Copies files into the repository: Discord's signed attachment URLs expire. Every file up to
-        10 MiB that isn't an image is scanned for credentials first, whatever its name: an extension list
-        would miss .npmrc or .pem. Small images and text go on the branch so they show in the browser.
+        10 MiB is scanned for credentials first, whatever its name or type: an extension list would miss
+        .npmrc or .pem, and Discord takes an image's type from its name. Small images and text go on the
+        branch so they show in the browser.
         Clean binaries, bigger images, video and audio are streamed into a release asset. Anything else
         that big can't be scanned, so it's linked to Discord instead. Each line ends with a hidden marker
         that says where the file is, for tools reading the issue. Also returns what was redacted."""
@@ -944,8 +947,8 @@ class ForumIssues(commands.Cog):
             # ponytail: Discord sets the type from the file name, so a big file renamed to .mp4 goes up unscanned
             media = image or (a.content_type or "").startswith(("video/", "audio/"))
             small = a.size <= MAX_ATTACHMENT_BYTES
-            branch = image and small
-            if small and not image:
+            branch = False
+            if small:
                 data = await a.read()
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
@@ -956,10 +959,10 @@ class ForumIssues(commands.Cog):
                     continue
                 if found:
                     data, kinds = cleaned.encode(enc), kinds + found
-                branch = bool(found) or "\ufffd" not in text
+                branch = image or bool(found) or "\ufffd" not in text
             if branch:
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
-                link = await gh.upload(p["repo"], path, await a.read() if image else data)
+                link = await gh.upload(p["repo"], path, data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
             elif (small or media) and a.size <= MAX_ASSET_BYTES:
                 # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
@@ -1216,7 +1219,7 @@ class ForumIssues(commands.Cog):
         """One comment for one person's messages, with credentials taken out. Its last line has a
         marker per message, so an edit to any of them finds it."""
         me = self.bot.user.id
-        parts, kinds = [], []
+        parts = []
         for m in msgs:
             m.content = m.content.replace(f"<@{me}>", "").replace(f"<@!{me}>", "")
             try:
@@ -1225,10 +1228,9 @@ class ForumIssues(commands.Cog):
                 pass
             files, found = await self.attachments(gh, p, message_url(p, m.id), m.attachments)
             text, more = redact(m.clean_content)
-            kinds += more + found
+            self.redacted(p, m.author.id, m.id, more + found)  # per message, so the notice links the right one
             parts.append(f"{quote(text)}{files}")
         m = msgs[-1]
-        self.redacted(p, m.author.id, m.id, kinds)
         return ("\n\n".join(parts) + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
                 f"[wrote in the forum post]({message_url(p, m.id)}).\n\n"
                 + "".join(f"<!-- discord-message:{x.id} -->" for x in msgs))
@@ -1537,8 +1539,10 @@ class ForumIssues(commands.Cog):
 
         Whole words, any case. A held comment goes to the mod channel instead.
         """
-        chosen = [] if [w.lower() for w in words] == ["none"] else \
-            list(dict.fromkeys(w.strip().lower() for w in words if w.strip())) or HOLD_WORDS
+        words = [w.strip().lower() for w in words if w.strip()]
+        if "none" in words and words != ["none"]:
+            return await ctx.send("Use `none` by itself to turn holding off.")
+        chosen = [] if words == ["none"] else list(dict.fromkeys(words)) or HOLD_WORDS
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
