@@ -746,7 +746,7 @@ class ForumIssues(commands.Cog):
         """Shows the report's status as a forum tag, swapping out the post's other status tag.
         Only tags the forum has are used, and the poster's own tags are kept up to Discord's limit of 5."""
         want = status(p)
-        forum = self.bot.get_channel(int(p["forum_id"]))
+        forum = await self.channel(p["forum_id"])  # cached as a rule, fetched when it isn't
         if not isinstance(forum, discord.ForumChannel):
             return
         named = {squash(t.name): t for t in forum.available_tags}
