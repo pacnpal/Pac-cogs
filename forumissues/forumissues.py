@@ -434,8 +434,9 @@ class ForumIssues(commands.Cog):
                 await self.baseline(p)
                 await self.save(p)
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo)
-            # Discord replies follow an open PR only while the issue is open too.
-            pr = max((n for n, o in prs.items() if o), default=0) if is_open else 0
+            # Discord replies follow an open PR only while the issue is open too, and only in all mode. Agents
+            # and confirm read the timeline too, but a mentioned reply stays on the issue.
+            pr = max((n for n, o in prs.items() if o), default=0) if is_open and forum.get("relay") == "all" else 0
             # The sweep skipped comments on a PR linked since the last refresh; its cursor has moved past
             # them, so replay that window. All fetched before anything changes, so a failure retries whole.
             backlog = []
