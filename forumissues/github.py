@@ -133,6 +133,9 @@ class GitHubApp:
         # Last ETag and body per URL, for issue and timeline reads. A 304 doesn't count against the rate limit.
         self._etags: Dict[str, Tuple[str, Any, int]] = {}
         self._cache_bytes = 0
+        # GitHub's clock minus ours, from the last response's Date header. Date is stamped before the response
+        # leaves, so this runs a little behind GitHub, never ahead.
+        self.skew = 0.0
 
     def _jwt(self) -> str:
         now = int(time.time())
@@ -169,6 +172,10 @@ class GitHubApp:
                        aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout)
             async with self.session.request(method, url or self.base + path, json=body, data=data, params=params,
                                             headers=headers, allow_redirects=False, timeout=timeout) as r:
+                try:
+                    self.skew = email.utils.parsedate_to_datetime(r.headers["Date"]).timestamp() - time.time()
+                except (KeyError, TypeError, ValueError):
+                    pass
                 if r.status == 304 and cached:
                     return copy.deepcopy(cached[1])
                 # Never log response bodies: they can hold user content or credentials.
