@@ -747,6 +747,11 @@ class ForumIssues(commands.Cog):
                 data = await a.read()
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
+                if found and "\ufffd" in text:
+                    # Not text: a redacted copy would be corrupt, and the original holds the credential.
+                    kinds += found
+                    body += f"\n\nAttachment (left out, it holds a credential): [{name}]({url})"
+                    continue
                 if found:
                     data, kinds = cleaned.encode(enc), kinds + found
                 branch = bool(found) or "\ufffd" not in text
