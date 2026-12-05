@@ -20,6 +20,23 @@ If the poster doesn't write anything in the post after a merge, they get a remin
 
 The resolved notice carries a **Still broken** button. For 14 days after the close, the poster or a moderator can press it once to reopen the issue, with a comment saying who did.
 
+`[p]fi testhint #forum <text>` adds a line to the notice when a fix merges, saying how to get it. For a Red cog repository that could be ``Run `[p]cog update` and `[p]reload mycog`, then try again.`` It goes on the try-it message in a confirm forum and on the resolved notice otherwise.
+
+## Showing where each report stands
+
+`[p]fi statustags #forum true` keeps one status tag on each post, so anyone browsing the forum sees where a report is without opening it. Create the forum tags you want first. The cog matches them by name, ignoring case, spaces, punctuation and emoji:
+
+- **Open**: the issue is open.
+- **Needs info**: the issue has a label named "needs info".
+- **Fix in progress**: a pull request that fixes it is open.
+- **Fix ready, please test**: a fix merged and the cog is waiting on the poster.
+- **Resolved**: closed as completed.
+- **Won't fix**: closed any other way.
+
+A status without a matching tag just removes the old status tag. Tags the poster picked stay, though a post can hold 5 tags and the status tag wins the last slot. If the forum requires a tag, the status tag counts.
+
+When an issue is closed as a duplicate, the post switches to the original issue and the poster is told. From then on the post follows the original, so when it's fixed, everyone whose report was a duplicate of it hears about it. GitHub's REST API doesn't say which issue is the original, so the cog asks its GraphQL API.
+
 ## Relaying every message
 
 `[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue from the repository's owners, members and collaborators comes back to the post, except the App's own. Comments from anyone else on GitHub are only logged. On a public repository anybody can comment, and relaying them would let a stranger post links into your server with a ping to the poster.
@@ -57,8 +74,8 @@ Going the other way, edits do sync. Editing a relayed Discord message edits its 
 The settings above are made for a setup where an agent or a maintainer picks up each new issue, opens a pull request, and keeps talking with the poster until they're happy:
 
 1. Someone opens a post. The cog creates the issue.
-2. The agent comments on the issue with a proposed fix. The comment shows up in the post.
-3. The poster answers in the post, no mention needed. The agent opens a pull request with "Fixes #N", and from then on the poster's replies land on the pull request.
+2. The agent puts a 👀 on the issue, which shows up on the opening message, then comments with a proposed fix. The comment shows up in the post.
+3. The poster answers in the post, no mention needed. The agent puts a 👀 on each reply's comment as it starts, and the cog copies it onto the poster's message. The agent opens a pull request with "Fixes #N", and from then on the poster's replies land on the pull request.
 4. The pull request merges and GitHub closes the issue. The cog reopens it and asks the poster to try the fix.
 5. The poster presses **Resolved**. The issue closes for good.
 
@@ -86,7 +103,7 @@ Text copied from Discord still has its `@` broken, so posters can't trigger GitH
     [p]load forumissues
     ```
 4. As the bot owner, DM the bot `[p]fi app <APP_ID>` with the downloaded `.pem` file attached. The key is stored in Red's shared API tokens under `forumissues`. Red's `[p]set api` can't take the key itself because it splits values on spaces.
-5. In each server, give the bot **View Channel**, **Read Message History**, **Send Messages in Threads** and **Manage Threads** on the forum, then run:
+5. In each server, give the bot **View Channel**, **Read Message History**, **Send Messages in Threads** and **Manage Threads** on the forum, plus **Add Reactions** if an agent puts 👀 on what it picks up, then run:
     ```
     [p]fi add #bug-reports owner/repo bug "needs triage"
     ```
@@ -109,6 +126,11 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
 | `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
+| `[p]fi statustags <forum> <true/false>` | Admin | Keep a status tag on each post. Off by default |
+| `[p]fi testhint <forum> [text]` | Admin | A line on the merge notice saying how to get the fix. No text removes it |
+| `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue. Takes the issue URL too |
+| `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue |
+| `[p]fi retry <post>` | Admin | Try a post again after the cog gave up, a limit refused it, or an issue create was uncertain |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
 | `[p]fi app <app_id>` | Owner, DM | Save the App ID (or Client ID) and the attached private key |
@@ -130,7 +152,9 @@ GitHub comments are tidied up for Discord on the way over: hidden HTML comments 
 
 A transferred issue is followed to its new repository, as long as the App is installed there too. A renamed repository is followed as well, and the forum's setting is updated to the new name. Both are logged.
 
-If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. To retry it, stop the bot, remove that field, and start it again.
+If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. `[p]fi retry <post>` tries it again.
+
+A post with activity in the last 10 minutes is polled every 10 seconds on top of the normal poll, along with GitHub comments for its repository, so a back and forth with an agent feels live. With conditional reads those extra polls cost close to nothing.
 
 Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message or edit in the post, or a new comment on the issue, brings it back. Reopening the issue without a comment doesn't, until one of those happens.
 
@@ -140,7 +164,7 @@ GitHub has no idempotency key for creating issues. Before sending the request, t
 
 For up to an hour after an uncertain create, the cog also holds back GitHub comment relay for that repository, so comments on a recovered issue aren't skipped. After that, relay resumes for the repository's other issues.
 
-If an uncertain create really made nothing, the post stays stuck and the log says so. Check the repository's open and closed issues for the marker first. If there's truly no issue, stop the bot, set that post's `attempted` to `false` in the cog's Config data (`cogs/ForumIssues/settings.json` under Red's data path with the JSON backend), and start it again.
+If an uncertain create really made nothing, the post stays stuck and the log says so. Check the repository's open and closed issues for the marker first. `[p]fi retry <post>` does that check: it maps the issue if it finds one, and otherwise lets the cog create it.
 
 ## Data
 

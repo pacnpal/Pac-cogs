@@ -47,6 +47,17 @@ jobs:
           client-id: ${{ vars.AGENT_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_PRIVATE_KEY }}
 
+      # First thing, so the poster sees it quickly: the cog copies a 👀 on the comment or issue
+      # onto their Discord message.
+      - name: React to what started the run
+        env:
+          GH_TOKEN: ${{ steps.agent.outputs.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -n "$COMMENT" ]; then path="issues/comments/$COMMENT"; else path="issues/$NUMBER"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/$path/reactions" -f content=eyes > /dev/null || true
+
       - name: Look up the agent App's bot user
         id: bot
         env:

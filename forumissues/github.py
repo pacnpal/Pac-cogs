@@ -477,11 +477,32 @@ class GitHubApp:
             out.extend(page)
         return out
 
-    async def comment(self, repo: str, number: int, body: str) -> None:
+    async def comment(self, repo: str, number: int, body: str) -> int:
         """Posts body, whose last line is a unique marker, unless a lost earlier attempt already did:
-        comment creation has no idempotency key."""
+        comment creation has no idempotency key. Returns the comment's ID either way."""
         marker = body.rsplit("\n", 1)[-1]
         async for page in self.pages(repo, f"/issues/{number}/comments"):
-            if any((c.get("body") or "").endswith(marker) for c in page):
-                return
-        await self.request(repo, "POST", f"/issues/{number}/comments", {"body": neutralize(body)})
+            for c in page:
+                if (c.get("body") or "").endswith(marker):
+                    return int(c["id"])
+        return int((await self.request(repo, "POST", f"/issues/{number}/comments", {"body": neutralize(body)}))["id"])
+
+    async def duplicate_of(self, repo: str, number: int) -> Optional[Tuple[str, int]]:
+        """The issue this one was closed as a duplicate of, as (repo, number). REST's marked_as_duplicate
+        timeline event doesn't name it, so this asks GraphQL. None when GitHub doesn't say or can't show it."""
+        owner, name = repo.split("/", 1)
+        query = ("query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){"
+                 "timelineItems(itemTypes:[MARKED_AS_DUPLICATE_EVENT],last:1){nodes{...on MarkedAsDuplicateEvent{"
+                 "canonical{...on Issue{number repository{nameWithOwner}}}}}}}}}")
+        # GitHub Enterprise serves GraphQL at /api/graphql next to the REST /api/v3.
+        url = self.base[:-len("/v3")] + "/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
+        out = await self._do("POST", "", await self.token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
+                             repo=repo, url=url)
+        node = (out or {}).get("data") or {}
+        for key in ("repository", "issue", "timelineItems"):
+            node = node.get(key) or {}
+        nodes = node.get("nodes") or [{}]
+        canon = (nodes[-1] or {}).get("canonical") or {}
+        if not canon.get("number") or not (canon.get("repository") or {}).get("nameWithOwner"):
+            return None
+        return canon["repository"]["nameWithOwner"], int(canon["number"])
