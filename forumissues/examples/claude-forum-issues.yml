@@ -22,7 +22,7 @@ jobs:
   # pull request fixing it are two threads sharing one branch.
   pick:
     # Only the cog's new issues and relayed Discord replies. Its resolve and confirm-wait comments
-    # and Claude's own comments don't match, so nothing loops.
+    # and the agent's own comments don't match, so nothing loops.
     if: >-
       github.event.sender.login == format('{0}[bot]', vars.FORUMISSUES_APP) &&
       github.event.issue.state == 'open' &&
@@ -80,15 +80,34 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The agent writes with its own App's token below, so the workflow token only reads.
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+
+      # The agent's own GitHub App, so its comments, commits and pull requests show that App's name
+      # and avatar. It has to be a different App from the cog's: the cog drops its own App's comments.
+      - uses: actions/create-github-app-token@v3
+        id: agent
+        with:
+          client-id: ${{ vars.AGENT_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_PRIVATE_KEY }}
+
+      - name: Look up the agent App's bot user
+        id: bot
+        env:
+          GH_TOKEN: ${{ steps.agent.outputs.token }}
+          SLUG: ${{ steps.agent.outputs.app-slug }}
+        # Assigned first, so a failed lookup fails this step instead of passing an empty id on.
+        run: |
+          id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # A fork's pull request stays on the default branch: the run reads it with gh and only replies.
       - name: Check out the branch and stage attachments
@@ -113,6 +132,12 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ steps.agent.outputs.token }}
+          bot_name: ${{ steps.agent.outputs.app-slug }}[bot]
+          bot_id: ${{ steps.bot.outputs.id }}
+          # No co-author trailer, PR footer or session link. Stay in agent mode (a prompt, no
+          # track_progress): tag mode posts a progress comment that names the tool.
+          settings: '{"attribution": {"commit": "", "pr": "", "sessionUrl": false}}'
           # The action refuses bot senders by default. Setting this also turns off auto permission
           # mode, so --allowedTools below is a strict list, which is what we want with public
           # Discord text in the prompt.
@@ -121,6 +146,10 @@ jobs:
             REPO: ${{ github.repository }}
             THREAD: ${{ github.event.issue.pull_request != null && 'pull request' || 'issue' }} #${{ github.event.issue.number }}
             BRANCH: ${{ needs.pick.outputs.branch || 'none, the pull request is from a fork' }}
+
+            You are this project's support bot. Never mention Claude, Anthropic, AI model names or the
+            tools you run on, in comments, commits, branch names or pull requests, and never sign a
+            comment. If someone asks whether they're talking to a bot, say yes.
 
             Bug reports reach this repo from a Discord forum through the ForumIssues cog.
             Issues and comments by ${{ vars.FORUMISSUES_APP }}[bot] carry what the Discord poster
