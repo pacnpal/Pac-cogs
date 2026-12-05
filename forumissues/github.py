@@ -413,7 +413,11 @@ class GitHubApp:
         if got == size:
             return link, rel["tag"]
         if stale:  # a failed or short upload; GitHub wants it gone before the name is used again
-            await self.request(repo, "DELETE", f"/releases/assets/{stale}")
+            try:
+                await self.request(repo, "DELETE", f"/releases/assets/{stale}")
+            except GitHubError as e:
+                if e.status != 404:  # 404: an earlier delete went through and only its answer was lost
+                    raise
             del rel["assets"][name]
             rel["count"] -= 1
         token = await self.token(repo)
