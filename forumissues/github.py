@@ -72,6 +72,21 @@ def valid_url(url: Any) -> bool:
     return isinstance(url, str) and url.startswith("https://") and "@" not in url.split("/")[2]
 
 
+def linked(events: List[dict], repo: str) -> Tuple[Dict[int, bool], bool]:
+    """From an issue's timeline: {number: is_open} for pull requests in repo that reference it, and
+    whether its latest close came from a commit or merged PR using "fixes #N" syntax."""
+    prs: Dict[int, bool] = {}
+    by_commit = False
+    for e in events:
+        if e.get("event") == "cross-referenced":
+            src = (e.get("source") or {}).get("issue") or {}
+            if "pull_request" in src and f"/{repo.lower()}/pull/" in (src.get("html_url") or "").lower():
+                prs[int(src["number"])] = src.get("state") == "open"
+        elif e.get("event") == "closed":
+            by_commit = bool(e.get("commit_id"))
+    return prs, by_commit
+
+
 class GitHubApp:
     def __init__(self, session: aiohttp.ClientSession, app_id: str, key: rsa.RSAPrivateKey, base: str):
         self.session = session
@@ -268,6 +283,12 @@ class GitHubApp:
                 if c["user"]["login"] == closer and abs(parse_time(c["created_at"]) - closed_at) <= timedelta(minutes=1):
                     found = c.get("body") or ""
         return found
+
+    async def timeline(self, repo: str, number: int) -> List[dict]:
+        out: List[dict] = []
+        async for page in self.pages(repo, f"/issues/{number}/timeline"):
+            out.extend(page)
+        return out
 
     async def comments_since(self, repo: str, since: datetime) -> List[dict]:
         out: List[dict] = []

@@ -8,7 +8,27 @@ People can keep talking to the issue from Discord. A message in the post that me
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
-With `[p]fi confirm #forum true`, the poster decides when they're done. Sending `@bot resolved` in the post closes the issue on GitHub as completed, with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else's `@bot resolved` is relayed as a normal comment. If the issue is already closed, the cog leaves it alone and says so in the post, so it never turns a "not planned" into "completed". Maintainers can still close issues on GitHub themselves.
+## Letting the poster decide when it's fixed
+
+`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
+
+If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post.
+
+## Relaying every message
+
+`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue comes back to the post, except the App's own.
+
+Once a pull request in the same repository references the issue and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, only come back if they mention the App. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue.
+
+The two settings are made for a setup where an AI agent or a maintainer picks up each new issue, opens a pull request, and keeps talking with the poster there until they're happy:
+
+1. Someone opens a post. The cog creates the issue.
+2. The agent comments on the issue with a proposed fix. The comment shows up in the post.
+3. The agent opens a pull request with "Fixes #N". From then on the poster's replies land on the pull request, where the agent is watching.
+4. The pull request merges and GitHub closes the issue. The cog reopens it and asks the poster to try the fix.
+5. The poster presses **Resolved**. The issue closes for good.
+
+Text copied from Discord still has its `@` broken, so posters can't trigger GitHub bots by mentioning them. Pick up new issues and pull request comments from the agent's side instead.
 
 ## Setup
 
@@ -36,7 +56,8 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | --- | --- | --- |
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
-| `[p]fi confirm <forum> <true/false>` | Admin | Let posters close their issue with `@bot resolved`. Off by default |
+| `[p]fi confirm <forum> <true/false>` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default |
+| `[p]fi relay <forum> <mentions/all>` | Admin | Relay only mentions (default), or every message, including on a linked pull request |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
 | `[p]fi app <app_id>` | Owner, DM | Save the App ID (or Client ID) and the attached private key |
@@ -52,7 +73,7 @@ Issues, comments and uploads show up on GitHub as `APP-SLUG[bot]`. Any `@` in te
 
 If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. To retry it, stop the bot, remove that field, and start it again.
 
-Each poll reads every linked issue once. That's fine for a community server. If you have thousands of open posts, raise the interval.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything. That's fine for a community server. If you have thousands of open posts, raise the interval.
 
 ## When an issue create is uncertain
 
@@ -64,4 +85,4 @@ If an uncertain create really made nothing, the post stays stuck and the log say
 
 ## Data
 
-The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
+The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
