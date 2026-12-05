@@ -362,7 +362,8 @@ class ForumIssues(commands.Cog):
                     if retired:
                         # A message the bot missed (it was down, or the event queue was full) unarchives the
                         # post, which puts it back in the cache with a newer last message than the cursor.
-                        t = self.bot.get_channel(int(p["thread_id"]))
+                        # One archived again since is only in what the archive scan saw.
+                        t = self.bot.get_channel(int(p["thread_id"])) or self.seen.get(int(p["thread_id"]))
                         missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
                         # A reopen or a new closure with no comment only shows on the issue, so that's read
                         # hourly. It's a conditional read, so an unchanged issue costs no rate limit.

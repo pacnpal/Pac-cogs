@@ -31,7 +31,6 @@ OWN_READMES = (ATTACHMENT_README, "Attachments copied from Discord forum posts b
 # base64s the whole file into one JSON body, so anything bigger, and every other file, goes to a
 # release asset instead, streamed from Discord.
 MAX_ATTACHMENT_BYTES = 10 << 20
-MAX_ASSET_BYTES = 2 << 30  # GitHub's limit per release asset
 MAX_RELEASE_ASSETS = 1000  # per release; the cog rolls over to discord-attachments-2 and so on
 MAX_CACHE_BYTES = 32 << 20  # conditional-read cache, by response size on the wire
 MAX_CACHE_ENTRIES = 2000
