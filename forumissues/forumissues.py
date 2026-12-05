@@ -560,6 +560,11 @@ class ForumIssues(commands.Cog):
             p["issue_number"], p["issue_url"] = issue["number"], issue["html_url"]
             await self.baseline(p)  # tracking starts here, so a failed first refresh can't move it later
             await self.save(p)
+        if "swept" not in p:
+            # A post saved before this field existed starts here, ahead of the issue read, so a read that
+            # fails still replays what the sweep passes meanwhile.
+            await self.baseline(p)
+            await self.save(p)
         try:
             issue = await gh.issue(repo, p["issue_number"])
         except GitHubError as e:
@@ -615,7 +620,7 @@ class ForumIssues(commands.Cog):
         if (is_open and follow) or (fresh and (forum.get("confirm") or forum.get("test_hint"))):
             state = (await self.config.repos()).get(repo) or {}
             swept, since = state.get("cursor", 0), state.get("since", 0)
-            if "swept" not in p:
+            if p.get("swept") is None:
                 # Saved before the timeline read, so a failed first refresh still replays what the sweep
                 # passes meanwhile, and a PR's history from before tracking started stays out.
                 await self.baseline(p)
@@ -633,15 +638,17 @@ class ForumIssues(commands.Cog):
                                 and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 60]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
-                p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, since
+                p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, max(since, p.get("swept_since", 0))
                 for c in sorted(backlog, key=lambda c: c["id"]):
                     self.from_github(slug, p, forum, c)
                 await self.save(p)
             else:
-                p["swept"], p["swept_since"] = swept, since  # nothing to replay; written with the next save
-        elif p.get("pr") or "swept" in p:
+                # Nothing to replay; written with the next save. The later time wins: the cursor's can be older
+                # than the post, and comments from before tracking started stay out.
+                p["swept"], p["swept_since"] = swept, max(since, p.get("swept_since", 0))
+        elif p.get("pr") or p.get("swept") is not None:
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
-            p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
+            p["swept"] = None  # not following links now, so the refresh that follows them again starts fresh
             p.pop("swept_since", None)
             await self.save(p)
         if p.get("reopening"):
@@ -1198,9 +1205,12 @@ class ForumIssues(commands.Cog):
         await self.save(p)
 
     async def baseline(self, p: dict) -> None:
-        """Where a post starts following its PRs: the repo's comment cursor, and its time for a cursor of 0."""
+        """Where a post starts following its PRs: the repo's comment cursor, and now.
+
+        Now and not the repo's time: with a cursor of 0 that is when the repo was added, and a PR's comments
+        from before the post would replay."""
         state = (await self.config.repos()).get(p["repo"]) or {}
-        p["swept"], p["swept_since"] = state.get("cursor", 0), state.get("since", time.time())
+        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time()
 
     async def relay(self, gh: GitHubApp, p: dict, msgs: List[discord.Message]) -> str:
         """One comment for one person's messages, with credentials taken out. Its last line has a
