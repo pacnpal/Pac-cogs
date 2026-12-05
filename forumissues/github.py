@@ -32,6 +32,7 @@ OWN_READMES = (ATTACHMENT_README, "Attachments copied from Discord forum posts b
 MAX_ATTACHMENT_BYTES = 10 << 20
 MAX_ASSET_BYTES = 2 << 30  # GitHub's limit per release asset
 MAX_RELEASE_ASSETS = 1000  # per release; the cog rolls over to discord-attachments-2 and so on
+MAX_CACHE_BYTES = 32 << 20  # conditional-read cache, by response size on the wire
 RELEASE_BODY = "Attachments copied from Discord forum posts by the ForumIssues cog. Don't delete these assets: issues link to them.\n"
 
 _HINTS = {
@@ -130,12 +131,18 @@ class GitHubApp:
         self._branch_ready: Set[str] = set()
         self._releases: Dict[str, dict] = {}
         # Last ETag and body per URL, for issue and timeline reads. A 304 doesn't count against the rate limit.
-        self._etags: Dict[str, Tuple[str, Any]] = {}
+        self._etags: Dict[str, Tuple[str, Any, int]] = {}
+        self._cache_bytes = 0
 
     def _jwt(self) -> str:
         now = int(time.time())
         # iss is the App ID or Client ID; GitHub accepts either as a string.
         return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": self.app_id}, self.key, algorithm="RS256")
+
+    def _uncache(self, key: str) -> None:
+        old = self._etags.pop(key, None)
+        if old:
+            self._cache_bytes -= old[2]
 
     async def _do(self, method: str, path: str, bearer: str, body: Any = None,
                   params: Optional[dict] = None, repo: str = "", url: str = "", data: Any = None,
@@ -182,12 +189,15 @@ class GitHubApp:
                 out = await r.json(content_type=None)
                 if key and r.headers.get("ETag"):
                     # ponytail: plain insertion-order cap; an LRU only if hit rates show it matters
-                    self._etags.pop(key, None)
+                    self._uncache(key)
                     # ponytail: copies on store and hit, since callers may change what they get. Drop the
                     # copies if a profile shows them; it means every caller treating responses as read-only.
-                    self._etags[key] = (r.headers["ETag"], copy.deepcopy(out))
-                    if len(self._etags) > 2000:
-                        del self._etags[next(iter(self._etags))]
+                    size = len(await r.read())  # aiohttp keeps the body, so this doesn't read it again
+                    self._etags[key] = (r.headers["ETag"], copy.deepcopy(out), size)
+                    self._cache_bytes += size
+                    # The wire size stands in for memory, which runs a few times higher once parsed.
+                    while len(self._etags) > 2000 or self._cache_bytes > MAX_CACHE_BYTES:
+                        self._uncache(next(iter(self._etags)))
                 return out
         except GitHubError:
             raise
