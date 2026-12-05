@@ -531,6 +531,8 @@ class ForumIssues(commands.Cog):
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             p.pop("swept_since", None)
             await self.save(p)
+        if p.get("reopen_note"):
+            await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
         # Resolved buttons go grey while the issue is closed and come back if it reopens.
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
@@ -563,13 +565,13 @@ class ForumIssues(commands.Cog):
                     await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
                     # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
                     p["waiting"] = {"since": time.time()}
-                    await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
-                                     "Closing it by hand skips that.\n\n"
-                                     f"<!-- discord-confirm-wait:{closed_at} -->")
+                    p["reopen_note"] = closed_at  # saved before the comment, so a failed one is retried
                     # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
                     p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
             await self.save(p)
+            if p.get("reopen_note"):
+                await self.note_reopen(gh, repo, p)
             return
         if not p["resolution"] or p["resolution"]["closed_at"] != closed_at:
             when = parse_time(closed_at)
@@ -855,6 +857,14 @@ class ForumIssues(commands.Cog):
             await self.notify(p, offer["text"], True, self.view if offer["view"] == "resolve" else self.force_view)
             p["offers"].pop(0)
             await self.save(p)
+
+    async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
+        """The issue comment saying why the cog reopened it. Kept in p until it posts."""
+        await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
+                         "Closing it by hand skips that.\n\n"
+                         f"<!-- discord-confirm-wait:{p['reopen_note']} -->")
+        del p["reopen_note"]
+        await self.save(p)
 
     async def baseline(self, p: dict) -> None:
         """Where a post starts following its PRs: the repo's comment cursor, and its time for a cursor of 0."""
