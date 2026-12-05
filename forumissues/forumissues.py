@@ -545,8 +545,9 @@ class ForumIssues(commands.Cog):
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
         w = p.get("waiting")
-        if w and not w.get("closing") and not forum.get("confirm"):
-            p["waiting"] = None  # confirm was turned off; a clock left running would close it on turning back on
+        if w and not w.get("closing") and not (forum.get("confirm") and is_open):
+            # Confirm turned off, or a maintainer closed it: a clock left running would close it on a reopen.
+            p["waiting"] = None
             await self.save(p)
         elif w and (w.get("closing") or is_open):
             await self.nudge(gh, p, forum, w, is_open)
