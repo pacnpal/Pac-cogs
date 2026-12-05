@@ -220,6 +220,9 @@ class ForumIssues(commands.Cog):
         guild = self.bot.get_guild(guild_id or 0)
         if guild is None or await self.bot.cog_disabled_in_guild(self, guild):
             return
+        # Most messages in a server aren't in a linked post: don't make them wait out a whole cycle for the lock.
+        if await self.config.guild(guild).posts.get_raw(str(channel_id), default=None) is None:
+            return
         async with self.lock:
             p = (await self.config.guild(guild).posts()).get(str(channel_id))
             if not p or not p["issue_number"] or p.get("gave_up"):
