@@ -304,12 +304,15 @@ class GitHubApp:
         return False
 
     async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[dict]:
-        """The comment on any of these issues or PRs whose last line holds marker. A batch of Discord
-        messages relayed as one comment carries all of their markers there."""
+        """The App's own comment on any of these issues or PRs whose last line holds marker. A batch of Discord
+        messages relayed as one comment carries all of their markers there. Markers are public, so anyone
+        could copy one onto a comment to have edits and deletes go there."""
+        me = f"{await self.app_slug()}[bot]".lower()
         for n in numbers:
             async for page in self.pages(repo, f"/issues/{n}/comments"):
                 for c in page:
-                    if marker in (c.get("body") or "").rsplit("\n", 1)[-1]:
+                    if ((c.get("user") or {}).get("login") or "").lower() == me \
+                            and marker in (c.get("body") or "").rsplit("\n", 1)[-1]:
                         return c
         return None
 
