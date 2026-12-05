@@ -452,6 +452,12 @@ class ForumIssues(commands.Cog):
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             p.pop("swept_since", None)
             await self.save(p)
+        if p.get("reopening"):
+            if is_open:
+                self.reopen_done(p)  # the PATCH landed but its answer was lost
+            else:
+                del p["reopening"]  # still closed: the branch below tries again if the closure is fresh
+            await self.save(p)
         if p.get("reopen_note"):
             await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
         if not fresh:
@@ -473,8 +479,11 @@ class ForumIssues(commands.Cog):
                 # after it so nothing else runs between the check and the reopen.
                 now = await gh.issue(repo, p["issue_number"])
                 if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                    # Saved first, so a PATCH whose answer is lost still gets its follow-up next cycle.
+                    p["reopening"] = closed_at
+                    await self.save(p)
                     await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
-                    p["reopen_note"] = closed_at  # saved before the comment, so a failed one is retried
+                    self.reopen_done(p)
                     # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
                     p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
@@ -603,6 +612,10 @@ class ForumIssues(commands.Cog):
             await self.notify(p, p["to_discord"][0], True)  # pings the post's creator
             p["to_discord"].pop(0)
             await self.save(p)
+
+    def reopen_done(self, p: dict) -> None:
+        """The reopen is in. What's left is its comment, kept in p until it posts; the caller saves p."""
+        p["reopen_note"] = p.pop("reopening")
 
     async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
         """The issue comment saying why the cog reopened it. Kept in p until it posts."""
