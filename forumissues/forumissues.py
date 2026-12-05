@@ -575,7 +575,9 @@ class ForumIssues(commands.Cog):
             and closed_at not in p["notified_closures"]
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
-        if (is_open and (forum.get("relay") in AUTO or p.get("pr"))) or (fresh and forum.get("confirm")):
+        # A fresh closure needs the timeline to tell a merge from a hand close, for confirm and the test line.
+        if (is_open and (forum.get("relay") in AUTO or p.get("pr"))) \
+                or (fresh and (forum.get("confirm") or forum.get("test_hint"))):
             swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
             if "swept" not in p:
                 # Saved before the timeline read, so a failed first refresh still replays what the sweep
@@ -603,7 +605,7 @@ class ForumIssues(commands.Cog):
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             await self.save(p)
-        # Resolved buttons go grey while the issue is closed and come back if it reopens.
+        # Resolved buttons come off while the issue is closed and go back on if it reopens.
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
         w = p.get("waiting")
@@ -855,7 +857,7 @@ class ForumIssues(commands.Cog):
     async def attachments(self, gh: GitHubApp, p: dict, url: str,
                           files: List[discord.Attachment]) -> Tuple[str, List[str]]:
         """Copies files into the repository: Discord's signed attachment URLs expire. Every file up to
-        10 MB that isn't an image is scanned for credentials first, whatever its name: an extension list
+        10 MiB that isn't an image is scanned for credentials first, whatever its name: an extension list
         would miss .npmrc or .pem. Small images and text go on the branch so they show in the browser.
         Clean binaries, bigger images, video and audio are streamed into a release asset. Anything else
         that big can't be scanned, so it's linked to Discord instead. Each line ends with a hidden marker
@@ -1359,8 +1361,9 @@ class ForumIssues(commands.Cog):
         `all`: every reply in the post goes to GitHub, and every comment on the issue comes back.
         `poster`: like `all`, except only the poster's replies go without a mention.
         Comments come back only from the repo's owners, members and collaborators, and from agents.
-        Once a pull request that references the issue is open, replies go to the pull request and
-        its comments come back too, except bots' unless they mention the App.
+        In `poster` and `all`, once a pull request that says it fixes the issue ("Fixes #N") is open,
+        replies go to the pull request and its comments come back too, except bots' unless they're a
+        listed agent.
         """
         mode = mode.lower()
         if mode not in ("mentions", "poster", "all"):
@@ -1474,7 +1477,7 @@ class ForumIssues(commands.Cog):
     async def fi_statustags(self, ctx: commands.Context, forum: discord.ForumChannel, enabled: bool) -> None:
         """Tag each post with where its report stands. Uses the forum's tags with these names:
         Open, Needs info, Fix in progress, Fix ready, Resolved, Won't fix. Make the ones you want first.
-        Needs info comes from an issue label named "needs info"."""
+        Needs info comes from an issue label like "needs info" or "needs more info"."""
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
@@ -1492,6 +1495,8 @@ class ForumIssues(commands.Cog):
     @commands.admin_or_permissions(manage_guild=True)
     async def fi_testhint(self, ctx: commands.Context, forum: discord.ForumChannel, *, text: str = "") -> None:
         """A line added to the notice when a fix merges, saying how to try it. No text removes it.
+
+        It goes on the try-it message in a confirm forum, or on the resolved notice when a merge closed it.
 
         For a Red cog repo, something like: Run `[p]cog update` and `[p]reload mycog` to get it."""
         async with self.lock:
@@ -1590,7 +1595,7 @@ class ForumIssues(commands.Cog):
         """How to connect a GitHub App."""
         p = ctx.clean_prefix
         await ctx.send(
-            "1. Register a GitHub App (no webhook) with repository permissions **Issues: read & write**, "
+            "1. Register a GitHub App (no webhook) with repository permissions **Issues: read & write**, **Pull requests: read & write**, "
             "**Contents: read & write** and **Metadata: read**, and install it on each destination repository.\n"
             f"2. In a DM with the bot, the owner runs `{p}fi app <APP_ID>` with the App's private key `.pem` attached. "
             f"GitHub Enterprise: also run `{p}set api {TOKEN_SERVICE} api_base https://HOST/api/v3`.\n"

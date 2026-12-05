@@ -6,29 +6,29 @@ When someone opens a post in a watched forum, the cog creates an issue in that f
 
 People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it, as long as the commenter owns the repository or is a member or collaborator. Everything else stays where it was written.
 
-When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
+When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned sends nothing. Closing as a duplicate moves the post over to the original issue, as described under [Showing where each report stands](#showing-where-each-report-stands). Reopening and completing again sends one more notice.
 
 ## Letting the poster decide when it's fixed
 
-`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. In a forum that relays everything, a plain `resolved` from the poster works too. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
+`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. In a forum set to relay `poster` or `all`, a plain `resolved` from the poster works too. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
 
-When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. If a pull request that fixes the issue is still open, pressing **Resolved** asks first, with a **Close anyway** button.
+When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. In a forum set to relay `poster` or `all`, where the cog follows linked pull requests, pressing **Resolved** while a pull request that fixes the issue is still open asks first, with a **Close anyway** button.
 
-If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post. The Resolved buttons go grey while the issue is closed and come back if it reopens.
+If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post. The Resolved buttons are taken off while the issue is closed and come back if it reopens.
 
 If the poster doesn't write anything in the post after a merge, they get a reminder halfway through the wait and the issue closes as completed at the end, with a comment saying why. The wait is 14 days by default; `[p]fi confirm #forum true 30` changes it and `0` waits forever.
 
 The resolved notice carries a **Still broken** button. For 14 days after the close, the poster or a moderator can press it once to reopen the issue, with a comment saying who did.
 
-`[p]fi testhint #forum <text>` adds a line to the notice when a fix merges, saying how to get it. For a Red cog repository that could be ``Run `[p]cog update` and `[p]reload mycog`, then try again.`` It goes on the try-it message in a confirm forum and on the resolved notice otherwise.
+`[p]fi testhint #forum <text>` adds a line to the notice when a fix merges, saying how to get it. For a Red cog repository that could be ``Run `[p]cog update` and `[p]reload mycog`, then try again.`` It goes on the try-it message in a confirm forum. Without confirm, it goes on the resolved notice when a merged pull request closed the issue.
 
 ## Showing where each report stands
 
 `[p]fi statustags #forum true` keeps one status tag on each post, so anyone browsing the forum sees where a report is without opening it. Create the forum tags you want first, named as below. The cog matches the whole name, ignoring case, spaces, punctuation and emoji, so "✅ Resolved" works and "Resolved in v2" doesn't. The fourth can also be just "Fix ready":
 
 - **Open**: the issue is open.
-- **Needs info**: the issue has a label named "needs info".
-- **Fix in progress**: a pull request that fixes it is open.
+- **Needs info**: the issue has a label like "needs info", "needs more info", "more info needed" or "waiting for info".
+- **Fix in progress**: a pull request that fixes it is open. The cog only follows pull requests in forums set to relay `poster` or `all`.
 - **Fix ready, please test**: a fix merged and the cog is waiting on the poster.
 - **Resolved**: closed as completed.
 - **Won't fix**: closed any other way.
@@ -43,7 +43,7 @@ When an issue is closed as a duplicate, the post switches to the original issue 
 
 `[p]fi relay #forum poster` is the same, except only the poster's replies go to GitHub on their own. Anyone else in the post has to mention the bot, so ten people saying "same here" don't start ten agent runs.
 
-Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
+In both modes, once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
 
 `[p]fi agent #forum "my-agent[bot]=Support"` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. The part after `=` is the name the account shows under in Discord. Run it with no accounts to clear the list.
 
@@ -53,7 +53,7 @@ Each new issue can start an agent run, so a spammer opening 50 posts costs 50 ru
 
 One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
 
-People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in post titles, messages and every attachment that isn't an image. A file over 10 MB is too big to scan, so unless it's an image, video or audio file it's linked back to Discord instead of copied. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
+People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in post titles, messages and every attachment that isn't an image. A file over 10 MiB is too big to scan, so unless it's an image, video or audio file it's linked back to Discord instead of copied. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
 
 ## Keeping the agent's product name out of Discord
 
@@ -61,7 +61,7 @@ If you don't want posters to see which AI product answers them, three things in 
 
 - **Display names.** `[p]fi agent` shows an agent's comments under the name you give it, so the header reads **Support** instead of the bot's login.
 - **No link previews.** Everything the cog posts in a forum goes out with embeds suppressed, so a link to a pull request or comment doesn't unfurl into a card with its author.
-- **A held-word backstop.** Before a GitHub comment goes to a post, tool footers like "Generated with ..." and `Co-Authored-By` lines are dropped. If the comment still says `claude` or `anthropic` as a whole word, any case, it's held back and goes to a moderator channel instead (`[p]fi modchannel #forum #mods`). Without a mod channel it's only logged. That covers people too: a maintainer writing "asked Claude to look" on the issue doesn't land in the poster's thread. `[p]fi holdwords #forum word...` changes the list, `none` turns it off, and no words goes back to the default. An agent account with no display name is held every time, since its login is in the header.
+- **A held-word backstop.** Before a GitHub comment goes to a post, tool footers like "Generated with ..." and `Co-Authored-By` lines are dropped. If the comment still says `claude` or `anthropic` as a whole word, any case, it's held back and goes to a moderator channel instead (`[p]fi modchannel #forum #mods`). Without a mod channel it's only logged. That covers people too: a maintainer writing "asked Claude to look" on the issue doesn't land in the poster's thread. `[p]fi holdwords #forum word...` changes the list, `none` turns it off, and no words goes back to the default. An agent whose login has a held word in it, like `claude[bot]`, is held every time unless you give it a display name, since its login is in the header. If you set a mod channel, the bot needs **Send Messages** there. A held comment it can't deliver is logged and dropped.
 
 The agent says it's the project's support bot and says yes if someone asks whether they're talking to a bot. The goal is keeping the product name out, not passing the bot off as a person, and Discord already marks the cog's messages as from an app.
 
@@ -96,14 +96,14 @@ Text copied from Discord still has its `@` broken, so posters can't trigger GitH
 ## Setup
 
 1. Turn on the **Message Content** intent for your bot in the Discord developer portal.
-2. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with no webhook and these repository permissions: **Issues: read and write**, **Contents: read and write**, **Metadata: read-only**. Install it on every repository you want issues in, then generate a private key.
+2. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with no webhook and these repository permissions: **Issues: read and write**, **Pull requests: read and write**, **Contents: read and write**, **Metadata: read-only**. Pull requests is for commenting on a linked pull request and reading its comments. Install it on every repository you want issues in, then generate a private key.
 3. Install and load the cog:
     ```
     [p]cog install Pac-cogs forumissues
     [p]load forumissues
     ```
 4. As the bot owner, DM the bot `[p]fi app <APP_ID>` with the downloaded `.pem` file attached. The key is stored in Red's shared API tokens under `forumissues`. Red's `[p]set api` can't take the key itself because it splits values on spaces.
-5. In each server, give the bot **View Channel**, **Read Message History**, **Send Messages in Threads** and **Manage Threads** on the forum, plus **Add Reactions** if an agent puts 👀 on what it picks up, then run:
+5. In each server, give the bot **View Channel**, **Read Message History**, **Send Messages in Threads** and **Manage Threads** on the forum, plus **Add Reactions** if an agent puts 👀 on what it picks up, and **Send Messages** in the mod channel if you set one. Then run:
     ```
     [p]fi add #bug-reports owner/repo bug "needs triage"
     ```
@@ -142,7 +142,7 @@ Only posts created after a forum is added are picked up, with a five minute allo
 
 Attachments are copied into the repository, because Discord's attachment links expire. Images and text files up to 10 MiB go on an orphan `discord-attachments` branch, so they show in the browser. Other files, and bigger images, video and audio, go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory, up to GitHub's 2 GiB per file. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. Files over 2 GiB aren't copied and link to the Discord message instead, and so do other files over 10 MiB, since they're too big to scan for tokens. Keeping videos and archives off the branch also keeps them out of everyone's clones.
 
-The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI, and the release tags point at it for the same reason. The repository needs at least one commit. If a branch or release with that name already exists and wasn't made by this cog, the cog refuses to use it. Each attachment line in an issue or comment ends with a hidden `<!-- discord-attachment:branch:PATH -->` or `<!-- discord-attachment:release:TAG/NAME -->` marker, so tools can find the files without parsing Markdown.
+The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI, and the release tags point at it for the same reason. The repository needs at least one commit. If a branch or release with that name already exists and wasn't made by this cog, the cog refuses to use it. Each copied attachment line in an issue or comment ends with a hidden `<!-- discord-attachment:branch:PATH -->` or `<!-- discord-attachment:release:TAG/NAME -->` marker, so tools can find the files without parsing Markdown.
 
 Deleting or force-pushing the branch breaks every image in every issue, and the cog would quietly start a new one. `[p]fi add` warns when the branch has no ruleset blocking that, and prints the `gh api` call a repository admin can run to add one. The App can't do it itself without Administration access, which it shouldn't have.
 
@@ -156,7 +156,7 @@ If a post's Discord thread or GitHub issue is deleted, the cog retries for five 
 
 A post with activity in the last 10 minutes is polled every 10 seconds on top of the normal poll, along with GitHub comments for its repository, so a back and forth with an agent feels live. With conditional reads those extra polls cost close to nothing.
 
-Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message or edit in the post, or a new comment on the issue, brings it back. So does a message sent while the bot was offline: it unarchives the post, and the next poll sees it. Reopening the issue without a comment doesn't, until one of those happens.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all` or with a linked pull request, and of each newly closed issue in a forum with confirm or a test line. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message in the post, an edit to a message the cog copied, or a new comment the cog relays brings it back. That includes a message sent while the bot was offline: it unarchives the post, and the next poll sees it. Reopening the issue without a comment doesn't, until one of those happens.
 
 ## When an issue create is uncertain
 

@@ -38,7 +38,7 @@ _HINTS = {
     0: "transport failed; the request outcome may be unknown",
     -1: "requests paused by a GitHub rate-limit backoff",
     401: "check the GitHub App ID and private key",
-    403: "check the App's Issues and Contents write permissions and rate limits",
+    403: "check the App's Issues, Pull requests and Contents write permissions and rate limits",
     404: "check the repository name and that the GitHub App is installed on it",
     301: "the issue or repository moved",
     409: "the repository is empty; push an initial commit so attachments can be stored",

@@ -19,8 +19,8 @@ concurrency:
 
 jobs:
   claude:
-    # Only the cog's new issues and relayed Discord replies. Its resolve and confirm-wait comments
-    # and the agent's own comments don't match, so nothing loops.
+    # Only the cog's new issues and relayed Discord replies. Its resolve, still-broken, confirm-wait
+    # and timeout comments and the agent's own comments don't match, so nothing loops.
     if: >-
       github.event.sender.login == format('{0}[bot]', vars.FORUMISSUES_APP) &&
       github.event.issue.state == 'open' &&
@@ -135,7 +135,7 @@ jobs:
 
             1. Read the whole thread with `gh issue view` or `gh pr view` plus `--comments`.
                On a pull request, also read the issue it fixes.
-            2. Each attachment line ends with a hidden marker that says where the file is:
+            2. Each copied attachment line ends with a hidden marker that says where the file is:
                `discord-attachment:branch:<path>` is at .discord-attachments/<path>, and
                `discord-attachment:release:<tag>/<name>` is fetched with
                `gh release download <tag> --pattern <name> --dir .discord-attachments/release`.
