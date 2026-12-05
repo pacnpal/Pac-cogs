@@ -57,8 +57,11 @@ jobs:
           # The issue's first branch without a merged PR, so a follow-up fix keeps going on the
           # branch an earlier run started. A new one only once every earlier fix has merged.
           base="fix/issue-$NUMBER"
-          for ref in "$base" $(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$base-" \
-              --jq '.[].ref | ltrimstr("refs/heads/")' | sort -V); do
+          # Assigned first: set -e skips a failed substitution inside a for list, which would start a
+          # duplicate branch instead of finding the open one.
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$base-" \
+            --jq '.[].ref | ltrimstr("refs/heads/")' | sort -V)
+          for ref in "$base" $refs; do
             merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$ref&state=closed" \
               --jq 'map(select(.merged_at != null)) | length')
             if [ "$merged" = 0 ]; then
