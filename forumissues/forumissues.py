@@ -95,6 +95,7 @@ class ForumIssues(commands.Cog):
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
         self.lock = asyncio.Lock()
+        self.unbased: set = set()  # (repo, thread) whose baseline failed this poll; the sweep holds that repo
         self.queue: "asyncio.Queue[int]" = asyncio.Queue(maxsize=128)
         self.task: Optional[asyncio.Task] = None
         # Threads seen by discovery's archive scan. Archived threads leave the cache, but the scan
@@ -325,6 +326,7 @@ class ForumIssues(commands.Cog):
                 if not any(str(thread_id) in d["posts"] for d in guilds.values()):
                     return  # a bot mention outside linked posts; polling covers other pending work
             if discover:
+                self.unbased.clear()
                 for gid, data in guilds.items():
                     await self.step(self.discover(self.bot.get_guild(gid), data), "forum discovery")
             for data in guilds.values():
@@ -885,10 +887,14 @@ class ForumIssues(commands.Cog):
 
         Now and not the repo's time: with a cursor of 0 that is when the repo was added, and a PR's comments
         from before the post would replay. GitHub's clock, since it's compared with comments' created_at."""
+        key = (p["repo"], p["thread_id"])
+        self.unbased.add(key)  # until this lands, this poll's sweep leaves the repo's cursor alone
         if gh.skew is None:
             await gh.token(p["repo"])  # a fresh client has no offset yet: any response sets it, or this raises
         state = (await self.config.repos()).get(p["repo"]) or {}
+        # ponytail: a missing Date header leaves skew None and falls back to the host clock; GitHub always sends one
         p["swept"], p["swept_since"] = state.get("cursor", 0), time.time() + (gh.skew or 0.0)
+        self.unbased.discard(key)
 
     async def relay(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         me = self.bot.user.id
@@ -913,6 +919,8 @@ class ForumIssues(commands.Cog):
             if any(p["attempted"] and not p["issue_number"] and time.time() - p.get("attempted_at", 0) < RECOVERY_HOLD
                    for p, _ in posts):
                 continue  # hold the cursor briefly so a recovered issue's comments wait, not drop
+            if any(r == repo for r, _ in self.unbased):
+                continue  # a post here has no baseline yet; moving the cursor now would skip its PRs' comments
             # One step per repo, so an unreachable repo cannot stop relay for the others.
             await self.step(self.sweep_repo(gh, repo, posts), f"GitHub comment sync for {repo}")
 
