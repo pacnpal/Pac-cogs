@@ -408,23 +408,29 @@ class ForumIssues(commands.Cog):
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
         if (is_open and (forum.get("relay") == "all" or p.get("pr"))) or (fresh and forum.get("confirm")):
+            swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
+            if "swept" not in p:
+                # Saved before the timeline read, so a failed first refresh still replays what the sweep
+                # passes meanwhile, and a PR's history from before tracking started stays out.
+                p["swept"] = swept
+                await self.save(p)
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo)
             # Discord replies follow an open PR only while the issue is open too.
             pr = max((n for n, o in prs.items() if o), default=0) if is_open else 0
             # The sweep skipped comments on a PR linked since the last refresh; its cursor has moved past
             # them, so replay that window. All fetched before anything changes, so a failure retries whole.
-            swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
             backlog = []
-            if "swept" in p:
-                for n in sorted(set(prs) - set(p.get("prs", []))):
-                    async for page in gh.pages(repo, f"/issues/{n}/comments"):
-                        backlog += [c for c in page if p["swept"] < c["id"] <= swept]
-            if (sorted(prs), pr, swept) != (p.get("prs", []), p.get("pr", 0), p.get("swept")):
+            for n in sorted(set(prs) - set(p.get("prs", []))):
+                async for page in gh.pages(repo, f"/issues/{n}/comments"):
+                    backlog += [c for c in page if p["swept"] < c["id"] <= swept]
+            if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
+                slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
                 p["prs"], p["pr"], p["swept"] = sorted(prs), pr, swept
-                slug = await gh.app_slug()
                 for c in sorted(backlog, key=lambda c: c["id"]):
                     self.from_github(slug, p, forum, c)
                 await self.save(p)
+            else:
+                p["swept"] = swept  # no new PR, so nothing to replay; written with the post's next save
         elif p.get("pr") or "swept" in p:
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
@@ -436,17 +442,20 @@ class ForumIssues(commands.Cog):
             when = int(parse_time(closed_at).timestamp())
             ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
             how = "reply here" if forum.get("relay") == "all" else f"mention {self.bot.user.mention} here"
-            await self.notify(p, f"{ping}A fix for this was merged <t:{when}:R>: <{p['issue_url']}>\n"
-                                 f"Try it, then press **Resolved** if it works for you. If it doesn't, {how} "
-                                 "and say what's still wrong.", True, self.view)
-            await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
-                             "Closing it by hand skips that.\n\n"
-                             f"<!-- discord-confirm-wait:{closed_at} -->")
-            # ponytail: GitHub has no conditional reopen. Checking again right before the PATCH means a
-            # maintainer reopening or reclosing while the notices went out is left alone.
+            # ponytail: GitHub has no conditional reopen. Checking again first means a maintainer reopening
+            # or reclosing meanwhile is left alone. The notices stay ahead of the PATCH: once it's open the
+            # closure isn't fresh, so a crash after the PATCH would lose the prompt.
             now = await gh.issue(repo, p["issue_number"])
             if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                await self.notify(p, f"{ping}A fix for this was merged <t:{when}:R>: <{p['issue_url']}>\n"
+                                     f"Try it, then press **Resolved** if it works for you. If it doesn't, {how} "
+                                     "and say what's still wrong.", True, self.view)
+                await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
+                                 "Closing it by hand skips that.\n\n"
+                                 f"<!-- discord-confirm-wait:{closed_at} -->")
                 await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
+                # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
+                p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
             await self.save(p)
             return
