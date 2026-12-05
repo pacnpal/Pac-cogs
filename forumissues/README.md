@@ -75,7 +75,7 @@ The settings above are made for a setup where an agent or a maintainer picks up 
 
 1. Someone opens a post. The cog creates the issue.
 2. The agent puts a 👀 on the issue, which shows up on the opening message, then comments with a proposed fix. The comment shows up in the post.
-3. The poster answers in the post, no mention needed. The agent puts a 👀 on each reply's comment as it starts, and the cog copies it onto the poster's message. The agent opens a pull request with "Fixes #N", and from then on the poster's replies land on the pull request.
+3. The poster answers in the post, no mention needed. The agent puts a 👀 on each reply's comment as it starts, and the cog copies it onto the poster's message. Any 👀 counts, so a maintainer's shows up too. The agent opens a pull request with "Fixes #N", and from then on the poster's replies land on the pull request.
 4. The pull request merges and GitHub closes the issue. The cog reopens it and asks the poster to try the fix.
 5. The poster presses **Resolved**. The issue closes for good.
 

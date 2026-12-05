@@ -47,12 +47,13 @@ BATCH = 10
 RETIRE_AFTER = 30 * 86400
 RETIRED_RECHECK = 3600  # how often a retired post's issue is read again, for a reopen with no comment
 # Work a post still owes; one with any of it never retires.
-# Forum tags that show where a report stands, matched by name with spaces and punctuation dropped,
-# so "Fix ready, please test" matches fixready. Checked in this order by status().
+# Forum tags that show where a report stands. A tag matches when its name, with case, spaces and punctuation
+# dropped, equals the key ("Fix ready" matches fixready) or the full name squashed the same way
+# ("Fix ready, please test"). Checked in this order by status().
 STATUS_TAGS = {"open": "Open", "needsinfo": "Needs info", "fixinprogress": "Fix in progress",
                "fixready": "Fix ready, please test", "resolved": "Resolved", "wontfix": "Won't fix"}
 NEEDS_INFO = ("needsinfo", "needsmoreinfo", "moreinfoneeded", "waitingforinfo")
-# How long a relayed comment is checked for a 👀 reaction from the agent.
+# How long a relayed comment is checked for a 👀 reaction.
 SEEN_FOR = 1800
 # Posts with activity this recently are polled every HOT_EVERY seconds, besides the normal poll.
 HOT_FOR, HOT_EVERY = 600, 10
@@ -605,7 +606,9 @@ class ForumIssues(commands.Cog):
             p["buttons_on"] = True
             await self.save(p)
         if not p.get("seen") and (issue.get("reactions") or {}).get("eyes"):
-            await self.react(p, p["thread_id"])  # the agent picked up the new issue
+            # ponytail: the reaction summary has counts, not who, so anyone's 👀 counts. List the reactors
+            # and match the forum's agents if strangers' 👀 on a public repo becomes a problem.
+            await self.react(p, p["thread_id"])  # someone, usually the agent, picked up the new issue
             p["seen"] = True
             await self.save(p)
         # Only completed closures notify; not_planned, duplicate and null reasons never do.
@@ -776,7 +779,8 @@ class ForumIssues(commands.Cog):
             log.info("could not add 👀 in thread %s: %s", p["thread_id"], discord_hint(e))
 
     async def seen_check(self, gh: GitHubApp, p: dict) -> None:
-        """Mirrors a 👀 the agent puts on a relayed comment onto the Discord message it came from."""
+        """Mirrors a 👀 on a relayed comment onto the Discord message it came from. Anyone's 👀 counts,
+        the agent's or a maintainer's, since GitHub's reaction counts don't say who."""
         watch = p.get("watch") or []
         for w in list(watch):
             done = time.time() - w["at"] > SEEN_FOR
