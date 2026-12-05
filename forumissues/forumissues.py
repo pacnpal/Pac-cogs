@@ -16,7 +16,7 @@ from redbot.core.bot import Red
 
 from .github import (ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
                      neutralize, parse_time, valid_url)
-from .text import (clean, code_safe, fit, held_word, md_text, mentions, quote, redact, safe_filename,
+from .text import (clean, code_safe, decode, fit, held_word, md_text, mentions, quote, redact, safe_filename,
                    says_resolved, sounds_resolved, strip_mention)
 
 log = logging.getLogger("red.pac-cogs.forumissues")
@@ -723,10 +723,10 @@ class ForumIssues(commands.Cog):
             branch = image and small
             if small and not image:
                 data = await a.read()
-                text = data.decode("utf-8", "replace")
+                text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
                 if found:
-                    data, kinds = cleaned.encode(), kinds + found
+                    data, kinds = cleaned.encode(enc), kinds + found
                 branch = bool(found) or "\ufffd" not in text
             if branch:
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
