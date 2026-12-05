@@ -32,7 +32,7 @@ Once a pull request in the same repository says it fixes the issue (a closing ke
 
 ## Keeping spam and secrets out
 
-Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them.
+Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi retry <post>` sends it anyway. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them.
 
 One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
 
@@ -108,6 +108,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
 | `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
 | `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |
+| `[p]fi retry <post>` | Admin | Try a post again after the cog gave up or a limit refused it |
 | `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
 | `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |

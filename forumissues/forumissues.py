@@ -482,7 +482,7 @@ class ForumIssues(commands.Cog):
             if p["blocked"] is not None:
                 if p["blocked"]:  # an ignored user's post is dropped without a word
                     await self.notify(p, f"<@{m.author.id}> This post wasn't sent to GitHub: {p['blocked']}. "
-                                         "Ask a moderator if it should be.", True)
+                                         "Ask a moderator if it should be; `fi retry` sends it.", True)
                 log.info("not sending forum post %s to GitHub: %s", p["thread_id"], p["blocked"] or "ignored user")
                 p["gave_up"] = True
                 await self.save(p)
@@ -1431,6 +1431,23 @@ class ForumIssues(commands.Cog):
                     ignored.append(str(user.id))
                     said = f"Ignoring {user.mention}'s new posts and replies."
         await ctx.send(said, allowed_mentions=discord.AllowedMentions.none())
+
+    @fi.command(name="retry")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_retry(self, ctx: commands.Context, thread: discord.Thread) -> None:
+        """Try a post again: one the cog gave up on, or one a limit refused."""
+        async with self.lock:
+            async with self.config.guild(ctx.guild).posts() as posts:
+                p = posts.get(str(thread.id))
+                if p is None:
+                    return await ctx.send("That post isn't tracked.")
+                for key in ("gave_up", "failures"):
+                    p.pop(key, None)
+                if p.get("blocked") is not None:
+                    p["blocked"] = None  # a moderator letting it through skips the limits
+        self.enqueue(thread.id)
+        await ctx.send(f"Retrying {thread.mention}.")
 
     @fi.command(name="setup")
     async def fi_setup(self, ctx: commands.Context) -> None:
