@@ -128,6 +128,9 @@ class GitHubApp:
         self._tokens: Dict[str, Tuple[str, float]] = {}
         self._branch_ready: Set[str] = set()
         self._releases: Dict[str, dict] = {}
+        # GitHub's clock minus ours, from the last response's Date header. Date is stamped before the response
+        # leaves, so this runs a little behind GitHub, never ahead.
+        self.skew = 0.0
 
     def _jwt(self) -> str:
         now = int(time.time())
@@ -154,6 +157,10 @@ class GitHubApp:
                        aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout)
             async with self.session.request(method, url or self.base + path, json=body, data=data, params=params,
                                             headers=headers, allow_redirects=False, timeout=timeout) as r:
+                try:
+                    self.skew = email.utils.parsedate_to_datetime(r.headers["Date"]).timestamp() - time.time()
+                except (KeyError, TypeError, ValueError):
+                    pass
                 # Never log response bodies: they can hold user content or credentials.
                 if not 200 <= r.status < 300:
                     if r.status == 401:
