@@ -11,14 +11,16 @@ on:
   issue_comment:
     types: [created]
 
-# Two quick replies queue instead of racing each other's pushes. GitHub keeps one pending run per
-# group and drops older pending ones, which is fine because every run reads the whole thread.
+# Runs for one thread queue instead of racing. GitHub keeps one pending run per group and drops
+# older pending ones, which is fine because every run reads the whole thread.
 concurrency:
   group: forum-${{ github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
-  claude:
+  # Picks the branch first, so the runs that write to it can queue on it below. An issue and the
+  # pull request fixing it are two threads sharing one branch.
+  pick:
     # Only the cog's new issues and relayed Discord replies. Its resolve and confirm-wait comments
     # and the agent's own comments don't match, so nothing loops.
     if: >-
@@ -26,6 +28,53 @@ jobs:
       github.event.issue.state == 'open' &&
       ((github.event_name == 'issues' && contains(github.event.issue.body, '<!-- discord-forum-issue:')) ||
        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '<!-- discord-message:')))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.branch.outputs.name }}
+    steps:
+      # Merged PRs are found through the API because a squash merge never makes the branch an
+      # ancestor of the default branch.
+      - name: Pick the working branch
+        id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%%/*}"
+          if [ "$IS_PR" = true ]; then
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+            # A fork's branch can't be pushed to, so that run only replies.
+            if [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$GITHUB_REPOSITORY" ]; then
+              echo "name=$(jq -r .head.ref <<<"$pr")" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          # The issue's first branch without a merged PR, so a follow-up fix keeps going on the
+          # branch an earlier run started. A new one only once every earlier fix has merged.
+          base="fix/issue-$NUMBER"
+          for ref in "$base" $(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$base-" \
+              --jq '.[].ref | ltrimstr("refs/heads/")' | sort -V); do
+            merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$ref&state=closed" \
+              --jq 'map(select(.merged_at != null)) | length')
+            if [ "$merged" = 0 ]; then
+              echo "name=$ref" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "name=$base-$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+
+  claude:
+    needs: pick
+    # Runs that write to one branch queue on it, so a reply on the issue and one on its pull
+    # request can't push over each other.
+    concurrency:
+      group: forum-branch-${{ needs.pick.outputs.branch || format('pr-{0}', github.event.issue.number) }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # The agent writes with its own App's token below, so the workflow token only reads.
@@ -57,49 +106,27 @@ jobs:
           id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
-      # On an issue_comment, agent mode doesn't know a PR's head branch, so work it out here.
-      # Merged PRs are found through the API because a squash merge never makes the branch an
-      # ancestor of the default branch.
-      - name: Pick the working branch and stage attachments
-        id: branch
+      # A fork's pull request stays on the default branch: the run reads it with gh and only replies.
+      - name: Check out the branch and stage attachments
         env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.issue.number }}
-          IS_PR: ${{ github.event.issue.pull_request != null }}
+          BRANCH: ${{ needs.pick.outputs.branch }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          owner="${GITHUB_REPOSITORY%%/*}"
-          if [ "$IS_PR" = true ]; then
-            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
-            if [ "$(jq -r .head.repo.full_name <<<"$pr")" != "$GITHUB_REPOSITORY" ]; then
-              echo "PR head is on a fork, nothing to push to."
-              exit 0
-            fi
-            branch=$(jq -r .head.ref <<<"$pr")
-            git checkout -B "$branch" "origin/$branch"
-          else
-            branch="fix/issue-$NUMBER"
-            merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$branch&state=closed" \
-              --jq 'map(select(.merged_at != null)) | length')
-            if [ "$merged" != 0 ]; then
-              branch="$branch-$GITHUB_RUN_ID"  # the earlier fix already merged, start clean
-            fi
-            if git rev-parse -q --verify "origin/$branch" >/dev/null; then
-              git checkout -B "$branch" "origin/$branch"
+          if [ -n "$BRANCH" ]; then
+            if git rev-parse -q --verify "origin/$BRANCH" >/dev/null; then
+              git checkout -B "$BRANCH" "origin/$BRANCH"
             else
-              git checkout -B "$branch" "origin/$BASE"
+              git checkout -B "$BRANCH" "origin/$BASE"
             fi
+            echo "CLAUDE_BRANCH=$BRANCH" >> "$GITHUB_ENV"
           fi
-          echo "CLAUDE_BRANCH=$branch" >> "$GITHUB_ENV"
-          echo "name=$branch" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify origin/discord-attachments >/dev/null; then
             git worktree add --detach .discord-attachments origin/discord-attachments
             echo ".discord-attachments/" >> .git/info/exclude
           fi
 
       - uses: anthropics/claude-code-action@v1
-        if: steps.branch.outputs.name != ''
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ steps.agent.outputs.token }}
@@ -115,7 +142,7 @@ jobs:
           prompt: |
             REPO: ${{ github.repository }}
             THREAD: ${{ github.event.issue.pull_request != null && 'pull request' || 'issue' }} #${{ github.event.issue.number }}
-            BRANCH: ${{ steps.branch.outputs.name }}
+            BRANCH: ${{ needs.pick.outputs.branch || 'none, the pull request is from a fork' }}
 
             You are this project's support bot. Never mention Claude, Anthropic, AI model names or the
             tools you run on, in comments, commits, branch names or pull requests, and never sign a
@@ -133,10 +160,11 @@ jobs:
                `gh release download <tag> --pattern <name> --dir .discord-attachments/release`.
                Look at images with Read.
             3. If you can't tell what's wrong, ask the one question you need answered and stop.
-            4. If you can fix it, commit on the checked-out branch and run
-               `git push origin HEAD:${{ steps.branch.outputs.name }}`. If that branch has no open
-               pull request yet, open one with `gh pr create` whose body starts with
-               "Fixes #<issue number>".
+            4. If you can fix it and BRANCH names one, commit on the checked-out branch and run
+               exactly `git push origin HEAD:${{ needs.pick.outputs.branch }}`. If that branch has no
+               open pull request yet, open one with `gh pr create` whose body starts with
+               "Fixes #<issue number>". If BRANCH is none, read the change with `gh pr diff`, don't
+               commit, and say what to change in your comment.
             5. Finish with exactly one new comment on this thread, written for the poster: what you
                found, what you changed, and what they should try. Plain words, under 1,500
                characters. Code detail goes in the PR description. Never edit a comment after
@@ -145,4 +173,4 @@ jobs:
                fix works for them.
           claude_args: |
             --max-turns 60
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr comment:*),Bash(gh release download:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*)"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr comment:*),Bash(gh release download:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(gh pr diff:*)${{ needs.pick.outputs.branch && format(',Bash(git push origin HEAD:{0})', needs.pick.outputs.branch) || '' }}"
