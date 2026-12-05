@@ -14,7 +14,7 @@ import discord
 from redbot.core import Config, commands
 from redbot.core.bot import Red
 
-from .github import MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key, parse_time, valid_url
+from .github import ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key, parse_time, valid_url
 from .text import code_safe, fit, md_text, mentions, neutralize, quote, safe_filename, says_resolved, strip_mention
 
 log = logging.getLogger("red.pac-cogs.forumissues")
@@ -29,6 +29,7 @@ RECOVERY_HOLD = 3600
 # Only Gone counts: setup problems (keys, installs, permissions) hit every post and get fixed.
 MAX_FAILURES = 5
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
 NEEDED_PERMS = ("view_channel", "read_message_history", "send_messages_in_threads", "manage_threads")
 
 
@@ -74,7 +75,7 @@ class ForumIssues(commands.Cog):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=0x6F72756D49, force_registration=True)
         self.config.register_global(poll_interval=60, blocked_until=0.0, repos={})
-        # forums: {channel_id: {repo, labels, since, scanned, confirm, relay}}; posts: {thread_id: post}
+        # forums: {channel_id: {repo, labels, since, scanned, confirm, relay, agents}}; posts: {thread_id: post}
         self.config.register_guild(forums={}, posts={})
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
@@ -455,16 +456,22 @@ class ForumIssues(commands.Cog):
         return [label for label in labels if label.lower() not in have]
 
     async def attachments(self, gh: GitHubApp, p: dict, url: str, files: List[discord.Attachment]) -> str:
-        """Copies files into the repository: Discord's signed attachment URLs expire."""
+        """Copies files into the repository: Discord's signed attachment URLs expire. Small images go
+        on the branch so they render inline; everything else is streamed into a release asset.
+        Each line ends with a hidden marker that says where the file is, for tools reading the issue."""
         body = ""
         for a in files:
             name = md_text(a.filename)
-            if a.size > MAX_ATTACHMENT_BYTES:
+            if (a.content_type or "").startswith("image/") and a.size <= MAX_ATTACHMENT_BYTES:
+                path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
+                link = await gh.upload(p["repo"], path, await a.read())
+                body += f"\n\nAttachment: ![{name}]({link}) <!-- discord-attachment:branch:{path} -->"
+            elif a.size <= MAX_ASSET_BYTES:
+                asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}"
+                link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
+                body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
+            else:
                 body += f"\n\nAttachment (too large to copy): [{name}]({url})"
-                continue
-            link = await gh.upload(p["repo"], f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}", await a.read())
-            image = (a.content_type or "").startswith("image/")
-            body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link})"
         return body
 
     async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None) -> None:
@@ -592,7 +599,9 @@ class ForumIssues(commands.Cog):
                     on_pr = number in p.get("prs", []) and number != p["issue_number"]
                     if p["issue_number"] != number and not on_pr:
                         continue
-                    if mentions(slug, body) or (every and not (on_pr and c["user"].get("type") == "Bot")):
+                    # Listed agents always come through, so an AI agent's replies reach the poster on a PR too.
+                    agent = login.lower() in forum.get("agents", [])
+                    if mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot")):
                         hint = ("\n-# Reply in this post to answer on GitHub." if every else
                                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
                         ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
@@ -662,11 +671,26 @@ class ForumIssues(commands.Cog):
                 await self.save_backoff()
         if missing:
             return await ctx.send(f"These labels do not exist in `{repo}`: {', '.join(missing)}. Create them first.")
+        try:
+            unprotected = await gh.branch_protected(repo)
+        except GitHubError:
+            unprotected = ["deletion", "non_fast_forward"]  # e.g. a GitHub Enterprise without rulesets
+        finally:
+            await self.save_backoff()
+        if unprotected:
+            # The App can't make rulesets without Administration write, which it shouldn't have.
+            await ctx.send(
+                f"Warning: nothing stops someone from deleting or force-pushing `{ATTACHMENT_BRANCH}` in `{repo}`, "
+                "which would break every image in every issue. A repository admin can protect it with:\n"
+                f"```\ngh api repos/{repo}/rulesets --method POST --input - <<'EOF'\n"
+                f'{{"name": "{ATTACHMENT_BRANCH}", "target": "branch", "enforcement": "active", '
+                f'"conditions": {{"ref_name": {{"include": ["refs/heads/{ATTACHMENT_BRANCH}"], "exclude": []}}}}, '
+                '"rules": [{"type": "deletion"}, {"type": "non_fast_forward"}]}\nEOF\n```')
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 old = forums.get(str(forum.id), {})
                 forums[str(forum.id)] = {"repo": repo, "labels": labels_list, "confirm": old.get("confirm", False),
-                                         "relay": old.get("relay", "mentions"),
+                                         "relay": old.get("relay", "mentions"), "agents": old.get("agents", []),
                                          "since": old.get("since", time.time()), "scanned": old.get("scanned", 0)}
             async with self.config.repos() as repos:
                 repos.setdefault(repo, {"cursor": 0, "since": time.time()})
@@ -694,7 +718,8 @@ class ForumIssues(commands.Cog):
             return await ctx.send("No forums are watched.")
         lines = [f"<#{cid}> → `{f['repo']}`" + (f" ({', '.join(f['labels'])})" if f["labels"] else "")
                  + (", relays every reply" if f.get("relay") == "all" else "")
-                 + (", poster confirms" if f.get("confirm") else "") for cid, f in forums.items()]
+                 + (", poster confirms" if f.get("confirm") else "")
+                 + (f", agents {', '.join(f['agents'])}" if f.get("agents") else "") for cid, f in forums.items()]
         await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="confirm")
@@ -735,6 +760,26 @@ class ForumIssues(commands.Cog):
                 forums[str(forum.id)]["relay"] = mode
         await ctx.send(f"{forum.mention} now relays " + ("every reply and comment." if mode == "all" else
                                                          "only messages that mention the bot or the App."))
+
+    @fi.command(name="agent")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_agent(self, ctx: commands.Context, forum: discord.ForumChannel, *logins: str) -> None:
+        """Always relay comments from these GitHub accounts to the post, like an AI agent's `claude[bot]`.
+
+        They come through on the issue and on linked pull requests, mention or not. Give no logins to clear the list.
+        """
+        names = list(dict.fromkeys(login.strip().lower() for login in logins if login.strip()))
+        bad = [n for n in names if not LOGIN_RE.match(n)]
+        if bad:
+            return await ctx.send(f"Not GitHub logins: {', '.join(bad)}")
+        async with self.lock:
+            async with self.config.guild(ctx.guild).forums() as forums:
+                if str(forum.id) not in forums:
+                    return await ctx.send("That forum is not watched.")
+                forums[str(forum.id)]["agents"] = names
+        await ctx.send(f"Comments by {', '.join(f'`{n}`' for n in names)} always reach posts in {forum.mention}."
+                       if names else f"No agent accounts for {forum.mention}.", allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="setup")
     async def fi_setup(self, ctx: commands.Context) -> None:

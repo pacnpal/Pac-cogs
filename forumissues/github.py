@@ -7,11 +7,16 @@ import email.utils
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
+
+import logging
 
 import aiohttp
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+
+log = logging.getLogger("red.pac-cogs.forumissues")
 
 API_VERSION = "2022-11-28"  # supported by GitHub until March 10, 2028
 ATTACHMENT_BRANCH = "discord-attachments"
@@ -19,8 +24,13 @@ ATTACHMENT_README = "Attachments copied from Discord forum posts by the ForumIss
 # READMEs of branches this cog adopts: its own, and the one its predecessor (the ThrillWiki bot) wrote
 # with the same path layout. Renaming such a branch would break every image link in existing issues.
 OWN_READMES = (ATTACHMENT_README, "Attachments copied from Discord forum posts by the ThrillWiki bot.\n")
-# ponytail: Discord's default upload cap; upload through git blobs if bigger files need copying.
+# Images up to this size go on the branch, where they render inline in issues. The Contents API
+# base64s the whole file into one JSON body, so anything bigger, and every other file, goes to a
+# release asset instead, streamed from Discord.
 MAX_ATTACHMENT_BYTES = 10 << 20
+MAX_ASSET_BYTES = 2 << 30  # GitHub's limit per release asset
+MAX_RELEASE_ASSETS = 1000  # per release; the cog rolls over to discord-attachments-2 and so on
+RELEASE_BODY = "Attachments copied from Discord forum posts by the ForumIssues cog. Don't delete these assets: issues link to them.\n"
 
 _HINTS = {
     0: "transport failed; the request outcome may be unknown",
@@ -98,6 +108,7 @@ class GitHubApp:
         self._installations: Dict[str, int] = {}
         self._tokens: Dict[str, Tuple[str, float]] = {}
         self._branch_ready: Set[str] = set()
+        self._releases: Dict[str, dict] = {}
 
     def _jwt(self) -> str:
         now = int(time.time())
@@ -105,7 +116,9 @@ class GitHubApp:
         return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": self.app_id}, self.key, algorithm="RS256")
 
     async def _do(self, method: str, path: str, bearer: str, body: Any = None,
-                  params: Optional[dict] = None, repo: str = "") -> Any:
+                  params: Optional[dict] = None, repo: str = "", url: str = "", data: Any = None,
+                  extra: Optional[Dict[str, str]] = None) -> Any:
+        """One API call. url replaces base + path; data is a raw body (an upload) instead of JSON."""
         if time.time() < self.blocked_until:
             raise GitHubError(-1)
         headers = {
@@ -113,12 +126,15 @@ class GitHubApp:
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": API_VERSION,
             "User-Agent": "pac-cogs-forumissues",
+            **(extra or {}),
         }
         try:
             # A 10 MiB upload is ~13 MB of base64, too much for the session's 15s on a slow uplink.
-            timeout = aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout
-            async with self.session.request(method, self.base + path, json=body, params=params, headers=headers,
-                                            allow_redirects=False, timeout=timeout) as r:
+            # A streamed asset only has to keep moving.
+            timeout = (aiohttp.ClientTimeout(total=None, sock_read=300) if data is not None else
+                       aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout)
+            async with self.session.request(method, url or self.base + path, json=body, data=data, params=params,
+                                            headers=headers, allow_redirects=False, timeout=timeout) as r:
                 # Never log response bodies: they can hold user content or credentials.
                 if not 200 <= r.status < 300:
                     if r.status == 401:
@@ -240,6 +256,9 @@ class GitHubApp:
             commit = await self.request(repo, "POST", "/git/commits", {
                 "message": "Store Discord forum attachments", "tree": tree["sha"], "parents": []})
             await self.request(repo, "POST", "/git/refs", {"ref": "refs/heads/" + ATTACHMENT_BRANCH, "sha": commit["sha"]})
+            # Expected once per repo. Any later time means someone deleted the branch and every image
+            # link in older issues is broken; `fi add` warns when the branch isn't protected.
+            log.warning("created the %s branch in %s", ATTACHMENT_BRANCH, repo)
         else:
             # Never commit onto someone else's branch: it could carry workflows that uploads would run.
             try:
@@ -268,6 +287,79 @@ class GitHubApp:
         if not valid_url(url):
             raise GitHubError(0, "GitHub returned an invalid attachment URL")
         return url + "?raw=true"
+
+    async def _release(self, repo: str, refresh: bool = False) -> dict:
+        """The release that holds this repo's attachment assets, with its asset names and links.
+        Rolls over to discord-attachments-2 and on when one fills up."""
+        rel = self._releases.get(repo)
+        if rel and rel["count"] < MAX_RELEASE_ASSETS and not refresh:
+            return rel
+        await self._ensure_branch(repo)
+        i = rel["index"] + (0 if refresh else 1) if rel else 1
+        while True:
+            tag = ATTACHMENT_BRANCH if i == 1 else f"{ATTACHMENT_BRANCH}-{i}"
+            try:
+                found = await self.request(repo, "GET", f"/releases/tags/{tag}")
+            except GitHubError as e:
+                if e.status != 404:
+                    raise
+                # The tag points at the orphan branch, which has no workflows for the tag push to run.
+                found = await self.request(repo, "POST", "/releases", {
+                    "tag_name": tag, "target_commitish": ATTACHMENT_BRANCH, "name": "Discord attachments",
+                    "body": RELEASE_BODY, "make_latest": "false"})
+                assets: Dict[str, str] = {}
+            else:
+                if (found.get("body") or "").replace("\r\n", "\n") != RELEASE_BODY:
+                    raise GitHubError(0, f"{repo} has a release tagged {tag} that this cog didn't make; rename it")
+                assets = {}
+                async for page in self.pages(repo, f"/releases/{found['id']}/assets"):
+                    assets.update((a["name"], a["browser_download_url"]) for a in page)
+            if len(assets) < MAX_RELEASE_ASSETS or refresh:
+                upload = (found.get("upload_url") or "").split("{", 1)[0]
+                # The upload carries the repo token, so it only goes to this GitHub's own hosts.
+                api = urlsplit(self.base).hostname or ""
+                if not valid_url(upload) or urlsplit(upload).hostname not in (api, api.replace("api.", "uploads.", 1)):
+                    raise GitHubError(0, "GitHub returned an unexpected release upload URL")
+                rel = {"index": i, "tag": tag, "upload": upload, "assets": assets, "count": len(assets)}
+                self._releases[repo] = rel
+                return rel
+            i += 1
+
+    async def upload_asset(self, repo: str, name: str, size: int, content_type: str, src: str) -> Tuple[str, str]:
+        """Streams the file at src (a Discord attachment URL) into a release asset without holding it
+        in memory. Returns the asset's link and its release tag. A retry finds the earlier upload by name.
+        ponytail: a retry that lands after a rollover can upload once more into the new release."""
+        rel = await self._release(repo)
+        if name in rel["assets"]:
+            return rel["assets"][name], rel["tag"]
+        token = await self.token(repo)
+        try:
+            async with self.session.get(src, timeout=aiohttp.ClientTimeout(total=None, sock_read=300)) as d:
+                if d.status != 200:
+                    raise GitHubError(0, f"could not download the Discord attachment (HTTP {d.status})")
+                asset = await self._do("POST", "", token, params={"name": name}, repo=repo, url=rel["upload"],
+                                       data=d.content, extra={"Content-Type": content_type or "application/octet-stream",
+                                                              "Content-Length": str(size)})
+        except aiohttp.ClientError:
+            raise GitHubError(0, "could not download the Discord attachment") from None
+        except GitHubError as e:
+            if e.status != 422:  # 422: the name is taken, most likely by an upload whose response was lost
+                raise
+            rel = await self._release(repo, refresh=True)
+            if name not in rel["assets"]:
+                raise
+            return rel["assets"][name], rel["tag"]
+        link = (asset or {}).get("browser_download_url")
+        if not valid_url(link):
+            raise GitHubError(0, "GitHub returned an invalid asset URL")
+        rel["assets"][name] = link
+        rel["count"] += 1
+        return link, rel["tag"]
+
+    async def branch_protected(self, repo: str) -> List[str]:
+        """Which of the rules that keep attachment links alive are missing on the branch."""
+        rules = {rule.get("type") for rule in await self.request(repo, "GET", f"/rules/branches/{ATTACHMENT_BRANCH}")}
+        return [t for t in ("deletion", "non_fast_forward") if t not in rules]
 
     async def closing_comment(self, repo: str, issue: dict, closed_at: datetime) -> str:
         """The comment the closer posted with the closure, as "Close with comment" does."""
