@@ -97,11 +97,24 @@ jobs:
 
       # A fork's pull request stays on the default branch: the run reads it with gh and only replies.
       - name: Check out the branch and stage attachments
+        id: checkout
         env:
+          GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.pick.outputs.branch }}
           BASE: ${{ github.event.repository.default_branch }}
+          NUMBER: ${{ github.event.issue.number }}
+          IS_PR: ${{ github.event.issue.pull_request != null }}
         run: |
           set -euo pipefail
+          # pick ran before this job got the branch lock. If the issue's fix merged while it waited,
+          # move on to the new branch the next pick would choose, so a follow-up stays on one branch.
+          # ponytail: the new branch isn't under this job's lock, so a second reply in that window can race it.
+          if [ -n "$BRANCH" ] && [ "$IS_PR" != true ]; then
+            merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY%%/*}:$BRANCH&state=closed" \
+              --jq 'map(select(.merged_at != null)) | length')
+            [ "$merged" = 0 ] || BRANCH="claude/issue-$NUMBER-$GITHUB_RUN_ID"
+          fi
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           if [ -n "$BRANCH" ]; then
             if git rev-parse -q --verify "origin/$BRANCH" >/dev/null; then
               git checkout -B "$BRANCH" "origin/$BRANCH"
@@ -122,10 +135,13 @@ jobs:
           # mode, so --allowedTools below is a strict list, which is what we want with public
           # Discord text in the prompt.
           allowed_bots: ${{ vars.FORUMISSUES_APP }}
+          # Off by default, which skips comments on a fork's pull request too. The run there only replies:
+          # it gets no branch, so the tool list below has no push.
+          allow_fork_prs: "true"
           prompt: |
             REPO: ${{ github.repository }}
             THREAD: ${{ github.event.issue.pull_request != null && 'pull request' || 'issue' }} #${{ github.event.issue.number }}
-            BRANCH: ${{ needs.pick.outputs.branch || 'none, the pull request is from a fork' }}
+            BRANCH: ${{ steps.checkout.outputs.branch || 'none, the pull request is from a fork' }}
 
             Bug reports reach this repo from a Discord forum through the ForumIssues cog.
             Issues and comments by ${{ vars.FORUMISSUES_APP }}[bot] carry what the Discord poster
@@ -140,7 +156,7 @@ jobs:
                Look at images with Read.
             3. If you can't tell what's wrong, ask the one question you need answered and stop.
             4. If you can fix it and BRANCH names one, commit on the checked-out branch and run
-               exactly `git push origin HEAD:${{ needs.pick.outputs.branch }}`. If that branch has no
+               exactly `git push origin HEAD:${{ steps.checkout.outputs.branch }}`. If that branch has no
                open pull request yet, open one with `gh pr create` whose body starts with
                "Fixes #<issue number>". If BRANCH is none, read the change with `gh pr diff`, don't
                commit, and say what to change in your comment.
@@ -152,4 +168,4 @@ jobs:
                fix works for them.
           claude_args: |
             --max-turns 60
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr comment:*),Bash(gh release download:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(gh pr diff:*)${{ needs.pick.outputs.branch && format(',Bash(git push origin HEAD:{0})', needs.pick.outputs.branch) || '' }}"
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr comment:*),Bash(gh release download:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*),Bash(gh pr diff:*)${{ steps.checkout.outputs.branch && format(',Bash(git push origin HEAD:{0})', steps.checkout.outputs.branch) || '' }}"
