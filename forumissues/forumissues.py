@@ -265,7 +265,7 @@ class ForumIssues(commands.Cog):
                     # thread the bot can no longer post in holds back only that direction.
                     if p["announced"]:
                         ok &= await self.step(self.scan(gh, p, forum), "Discord mention scan", p["thread_id"])
-                        ok &= await self.step(self.to_github(gh, p), "comment sync to GitHub", p["thread_id"])
+                        ok &= await self.step(self.to_github(gh, p, forum), "comment sync to GitHub", p["thread_id"])
                         ok &= await self.step(self.to_discord(p), "comment sync to Discord", p["thread_id"])
                     if discover:  # counts polls, not the event cycles a mention queues
                         await self.count_failure(p, ok)
@@ -434,9 +434,8 @@ class ForumIssues(commands.Cog):
                 await self.baseline(p)
                 await self.save(p)
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo)
-            # Discord replies follow an open PR only while the issue is open too, and only in all mode. Agents
-            # and confirm read the timeline too, but a mentioned reply stays on the issue.
-            pr = max((n for n, o in prs.items() if o), default=0) if is_open and forum.get("relay") == "all" else 0
+            # Discord replies follow an open PR only while the issue is open too.
+            pr = max((n for n, o in prs.items() if o), default=0) if is_open else 0
             # The sweep skipped comments on a PR linked since the last refresh; its cursor has moved past
             # them, so replay that window. All fetched before anything changes, so a failure retries whole.
             backlog = []
@@ -590,10 +589,12 @@ class ForumIssues(commands.Cog):
             return True
         return isinstance(user, discord.Member) and thread.permissions_for(user).manage_threads
 
-    async def to_github(self, gh: GitHubApp, p: dict) -> None:
+    async def to_github(self, gh: GitHubApp, p: dict, forum: dict) -> None:
         while p["to_github"]:
-            # Once a pull request for the issue is open, the conversation moves there.
-            await gh.comment(p["repo"], p.get("pr") or p["issue_number"], p["to_github"][0])
+            # Once a pull request for the issue is open, the conversation moves there, in all mode only.
+            # Agents read the timeline in mentions mode too, but a mentioned reply stays on the issue.
+            pr = p.get("pr") if forum.get("relay") == "all" else 0
+            await gh.comment(p["repo"], pr or p["issue_number"], p["to_github"][0])
             p["to_github"].pop(0)
             await self.save(p)
         r = p.get("resolve")
