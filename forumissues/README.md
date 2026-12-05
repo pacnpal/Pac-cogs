@@ -67,7 +67,7 @@ The agent says it's the project's support bot and says yes if someone asks wheth
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
-Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
+Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
 
 ## Pairing it with an AI agent
 
@@ -121,7 +121,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | --- | --- | --- |
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
-| `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14; 0 never) |
+| `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14 at first, kept when left out; 0 never) |
 | `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
 | `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
 | `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |

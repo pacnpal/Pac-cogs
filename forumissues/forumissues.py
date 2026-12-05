@@ -306,6 +306,12 @@ class ForumIssues(commands.Cog):
         await self.queue_edit(payload.guild_id, payload.channel_id, str(payload.message_id), True)
 
     @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        # A moderator's purge arrives as one event, often to take something sensitive down.
+        for mid in payload.message_ids:
+            await self.queue_edit(payload.guild_id, payload.channel_id, str(mid), True)
+
+    @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
         if before.name != after.name:
             await self.queue_edit(after.guild.id, after.id, "title", False)
@@ -603,8 +609,9 @@ class ForumIssues(commands.Cog):
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
         # Listed agents count too: their comments on a linked PR come through in any relay mode.
+        # Confirm counts as well: pressing Resolved asks first while a fixing PR is still open.
         # A fresh closure needs the timeline to tell a merge from a hand close, for confirm and the test line.
-        follow = forum.get("relay") in AUTO or forum.get("agents") or p.get("pr")
+        follow = forum.get("relay") in AUTO or forum.get("agents") or p.get("pr") or forum.get("confirm")
         if (is_open and follow) or (fresh and (forum.get("confirm") or forum.get("test_hint"))):
             state = (await self.config.repos()).get(repo) or {}
             swept, since = state.get("cursor", 0), state.get("since", 0)
@@ -636,6 +643,12 @@ class ForumIssues(commands.Cog):
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             p.pop("swept_since", None)
+            await self.save(p)
+        if p.get("reopening"):
+            if is_open:
+                self.reopen_done(p)  # the PATCH landed but its answer was lost
+            else:
+                del p["reopening"]  # still closed: the branch below tries again if the closure is fresh
             await self.save(p)
         if p.get("reopen_note"):
             await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
@@ -673,10 +686,11 @@ class ForumIssues(commands.Cog):
                 # after it so nothing else runs between the check and the reopen.
                 now = await gh.issue(repo, p["issue_number"])
                 if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                    # Saved first, so a PATCH whose answer is lost still gets its follow-up next cycle.
+                    p["reopening"] = closed_at
+                    await self.save(p)
                     await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
-                    # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
-                    p["waiting"] = {"since": time.time()}
-                    p["reopen_note"] = closed_at  # saved before the comment, so a failed one is retried
+                    self.reopen_done(p)
                     # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
                     p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
@@ -1153,6 +1167,12 @@ class ForumIssues(commands.Cog):
             p["offers"].pop(0)
             await self.save(p)
 
+    def reopen_done(self, p: dict) -> None:
+        """The reopen is in. What's left is its comment, kept in p until it posts; the caller saves p."""
+        p["reopen_note"] = p.pop("reopening")
+        # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
+        p["waiting"] = {"since": time.time()}
+
     async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
         """The issue comment saying why the cog reopened it. Kept in p until it posts."""
         await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
@@ -1394,21 +1414,23 @@ class ForumIssues(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def fi_confirm(self, ctx: commands.Context, forum: discord.ForumChannel, enabled: bool,
-                         close_after: commands.Range[int, 0, 365] = 14) -> None:
+                         close_after: Optional[commands.Range[int, 0, 365]] = None) -> None:
         """Let posters decide when their issue is resolved.
 
         Posters get a Resolved button, and can also send `@bot resolved`. Either closes the issue as
         completed. Moderators with Manage Threads can do it too. When a merged pull request closes the
         issue with "fixes #N", the issue is reopened until the poster confirms. Closing by hand stands.
         If the poster doesn't answer after a merge, they get a reminder halfway through `close_after`
-        days and the issue closes at the end. 0 waits forever.
+        days and the issue closes at the end. 0 waits forever. Left out, it keeps its setting (14 at first).
         """
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["confirm"] = enabled
-                forums[str(forum.id)]["close_after"] = close_after
+                if close_after is not None:
+                    forums[str(forum.id)]["close_after"] = close_after
+                close_after = forums[str(forum.id)].get("close_after", 14)
         wait = (f" If the poster goes quiet after a fix is merged, the issue closes after {close_after} days."
                 if enabled and close_after else "")
         await ctx.send(f"Issues from {forum.mention} {'now wait' if enabled else 'no longer wait'} for the poster "
