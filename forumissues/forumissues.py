@@ -91,6 +91,12 @@ class ButtonView(discord.ui.View):
         button.callback = callback
         self.add_item(button)
 
+    def is_finished(self) -> bool:
+        # discord.py files a message's view under that message unless it's finished, and a later send
+        # overwrites the key stop() uses, so unload left older messages pointing at a stopped view.
+        # Reporting finished keeps every press on the copy added at load, which stop() takes away whole.
+        return True
+
 
 class ForumIssues(commands.Cog):
     """Turn posts in Discord forums into GitHub issues, and tell posters when they are resolved."""
@@ -521,7 +527,9 @@ class ForumIssues(commands.Cog):
             and closed_at not in p["notified_closures"]
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
-        if (is_open and (forum.get("relay") in AUTO or p.get("pr"))) or (fresh and forum.get("confirm")):
+        # Listed agents count too: their comments on a linked PR come through in any relay mode.
+        follow = forum.get("relay") in AUTO or forum.get("agents") or p.get("pr")
+        if (is_open and follow) or (fresh and forum.get("confirm")):
             swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
             if "swept" not in p:
                 # Saved before the timeline read, so a failed first refresh still replays what the sweep
@@ -579,14 +587,17 @@ class ForumIssues(commands.Cog):
                 await self.notify(p, f"{ping}A fix for this was merged <t:{when}:R>: <{p['issue_url']}>\n"
                                      f"Try it, then press **Resolved** if it works for you. If it doesn't, {how} "
                                      "and say what's still wrong.", True, self.view)
-                # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
-                p["waiting"] = {"since": time.time()}
-                await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
-                                 "Closing it by hand skips that.\n\n"
-                                 f"<!-- discord-confirm-wait:{closed_at} -->")
-                await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
-                # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
-                p["pr"] = max((n for n, o in prs.items() if o), default=0)
+                # And once more after the notice, which can take a while.
+                now = await gh.issue(repo, p["issue_number"])
+                if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                    # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
+                    p["waiting"] = {"since": time.time()}
+                    await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
+                                     "Closing it by hand skips that.\n\n"
+                                     f"<!-- discord-confirm-wait:{closed_at} -->")
+                    await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
+                    # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
+                    p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
             await self.save(p)
             return
@@ -751,7 +762,8 @@ class ForumIssues(commands.Cog):
                 link = await gh.upload(p["repo"], path, await a.read() if image else data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
             elif (small or media) and a.size <= MAX_ASSET_BYTES:
-                asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}"
+                # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
+                asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}".rstrip(".")
                 link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
             else:
