@@ -8,7 +8,7 @@ People can keep talking to the issue from Discord. A message in the post that me
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
-With `[p]fi confirm #forum true`, the poster decides when they're done. Sending `@bot resolved` in the post closes the issue on GitHub as completed, with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else's `@bot resolved` is relayed as a normal comment. If the issue is already closed, the cog leaves it alone, so it never turns a "not planned" into "completed". Maintainers can still close issues on GitHub themselves.
+With `[p]fi confirm #forum true`, the poster decides when they're done. Sending `@bot resolved` in the post closes the issue on GitHub as completed, with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else's `@bot resolved` is relayed as a normal comment. If the issue is already closed, the cog leaves it alone and says so in the post, so it never turns a "not planned" into "completed". Maintainers can still close issues on GitHub themselves.
 
 ## Setup
 

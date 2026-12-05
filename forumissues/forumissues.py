@@ -426,7 +426,7 @@ class ForumIssues(commands.Cog):
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
                 if not m.author.bot and me in m.mentions:
                     if forum.get("confirm") and says_resolved(m.content, me.id) and self.may_resolve(p, m):
-                        p["resolve"] = {"id": str(m.id), "name": m.author.name}
+                        p["resolve"] = {"id": str(m.id), "name": m.author.name, "user": str(m.author.id)}
                     else:
                         p["to_github"].append(await self.relay(gh, p, m))
                     p["cursor"] = str(m.id)
@@ -448,14 +448,20 @@ class ForumIssues(commands.Cog):
             await self.save(p)
         r = p.get("resolve")
         if r:
+            repo, n = p["repo"], p["issue_number"]
             # Never overrides a maintainer's closure, e.g. not planned; the completed notice follows.
-            if (await gh.issue(p["repo"], p["issue_number"])).get("state") == "open":
-                url = message_url(p, r["id"])
-                await gh.comment(p["repo"], p["issue_number"],
-                                 f"Discord user `{code_safe(r['name'])}` [confirmed this is resolved]({url}).\n\n"
-                                 f"<!-- discord-message:{r['id']} -->")
-                await gh.request(p["repo"], "PATCH", f"/issues/{p['issue_number']}",
-                                 {"state": "closed", "state_reason": "completed"})
+            if (await gh.issue(repo, n)).get("state") == "open":
+                await gh.comment(repo, n, f"Discord user `{code_safe(r['name'])}` [confirmed this is resolved]"
+                                          f"({message_url(p, r['id'])}).\n\n<!-- discord-message:{r['id']} -->")
+            # ponytail: GitHub has no conditional close, so a maintainer closing between this GET and
+            # the PATCH still gets overwritten. Checked again after the comment to keep that window short.
+            issue = await gh.issue(repo, n)
+            if issue.get("state") == "open":
+                await gh.request(repo, "PATCH", f"/issues/{n}", {"state": "closed", "state_reason": "completed"})
+            elif (issue.get("closed_by") or {}).get("login", "").lower() != f"{await gh.app_slug()}[bot]".lower():
+                # The App closing it means an earlier attempt's PATCH landed and only the response was lost.
+                await self.notify(p, f"<@{r['user']}> This issue is already closed on GitHub, so I left it as is: "
+                                     f"<{p['issue_url']}>", False)
             p["resolve"] = None
             await self.save(p)
             self.enqueue(int(p["thread_id"]))  # so the resolved notice goes out right away
