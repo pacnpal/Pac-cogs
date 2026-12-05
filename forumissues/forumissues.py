@@ -453,10 +453,14 @@ class ForumIssues(commands.Cog):
             p.pop("swept_since", None)
             await self.save(p)
         if p.get("reopening"):
-            if is_open:
+            # Open again, but only the timeline says who reopened it: a maintainer's reopen gets no note from us.
+            events = await gh.timeline(repo, p["issue_number"]) if is_open else []
+            reopens = [e for e in events if e.get("event") == "reopened"]
+            by = ((reopens[-1].get("actor") or {}).get("login") or "").lower() if reopens else ""
+            if by and by == f"{await gh.app_slug()}[bot]".lower():
                 self.reopen_done(p)  # the PATCH landed but its answer was lost
             else:
-                del p["reopening"]  # still closed: the branch below tries again if the closure is fresh
+                del p["reopening"]  # still closed (the branch below tries again if fresh), or reopened by someone else
             await self.save(p)
         if p.get("reopen_note"):
             await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
