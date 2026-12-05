@@ -46,6 +46,10 @@ TEXT_FILES = (".txt", ".log", ".py", ".json", ".yaml", ".yml", ".toml", ".ini", 
               ".csv", ".xml", ".sh", ".js", ".ts")
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
+# A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
+RETIRE_AFTER = 30 * 86400
+# Work a post still owes; one with any of it never retires.
+OWED = ("to_github", "to_discord", "to_mods", "offers", "edits", "reopen", "resolve", "waiting", "resolution")
 
 
 def issue_marker(p: dict) -> str:
@@ -334,6 +338,11 @@ class ForumIssues(commands.Cog):
                     forum = data["forums"].get(p["forum_id"])
                     if forum is None or p.get("gave_up"):
                         continue  # a removed forum is no longer monitored
+                    if p.pop("retired", None):
+                        if discover:
+                            p["retired"] = True
+                            continue
+                        await self.save(p)  # someone wrote in or edited the post: back to polling
                     ok = await self.step(self.process(gh, p, forum), "forum post", p["thread_id"])
                     # Comment sync runs apart from process, so a deleted thread cannot hold back a
                     # resolution notice, and each direction is its own step, so a failing upload or a
@@ -535,6 +544,11 @@ class ForumIssues(commands.Cog):
         if w and (w.get("closing") or (is_open and forum.get("confirm"))):
             await self.nudge(gh, p, forum, w)
         if not fresh:
+            if not is_open and closed_at and time.time() - parse_time(closed_at).timestamp() > RETIRE_AFTER \
+                    and not any(p.get(k) for k in OWED):
+                # ponytail: a reopen with no comment goes unseen until the post or issue gets one
+                p["retired"] = True
+                await self.save(p)
             return
         p.pop("waiting", None)
         if forum.get("confirm") and by_commit:
@@ -958,6 +972,7 @@ class ForumIssues(commands.Cog):
             shared = sum(number in p.get("prs", []) for p, _ in posts) > 1
             for p, forum in posts:
                 if self.from_github(slug, p, forum, c, ping=not shared):
+                    p.pop("retired", None)  # a new comment on an old issue brings its post back
                     await self.save(p)
             state["cursor"], state["since"] = c["id"], created.timestamp()
         await self.config.repos.set_raw(repo, value=state)

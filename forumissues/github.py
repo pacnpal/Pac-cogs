@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import email.utils
 import re
 import time
@@ -128,6 +129,8 @@ class GitHubApp:
         self._tokens: Dict[str, Tuple[str, float]] = {}
         self._branch_ready: Set[str] = set()
         self._releases: Dict[str, dict] = {}
+        # Last ETag and body per URL, for issue and timeline reads. A 304 doesn't count against the rate limit.
+        self._etags: Dict[str, Tuple[str, Any]] = {}
 
     def _jwt(self) -> str:
         now = int(time.time())
@@ -136,8 +139,9 @@ class GitHubApp:
 
     async def _do(self, method: str, path: str, bearer: str, body: Any = None,
                   params: Optional[dict] = None, repo: str = "", url: str = "", data: Any = None,
-                  extra: Optional[Dict[str, str]] = None) -> Any:
-        """One API call. url replaces base + path; data is a raw body (an upload) instead of JSON."""
+                  extra: Optional[Dict[str, str]] = None, cache: bool = False) -> Any:
+        """One API call. url replaces base + path; data is a raw body (an upload) instead of JSON.
+        cache makes a GET conditional on the last response's ETag, and answers a 304 from that copy."""
         if time.time() < self.blocked_until:
             raise GitHubError(-1)
         headers = {
@@ -147,6 +151,9 @@ class GitHubApp:
             "User-Agent": "pac-cogs-forumissues",
             **(extra or {}),
         }
+        key = f"{url or self.base + path}?{sorted((params or {}).items())}" if cache and method == "GET" else ""
+        if key in self._etags:
+            headers["If-None-Match"] = self._etags[key][0]
         try:
             # A 10 MiB upload is ~13 MB of base64, too much for the session's 15s on a slow uplink.
             # A streamed asset only has to keep moving.
@@ -154,6 +161,8 @@ class GitHubApp:
                        aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout)
             async with self.session.request(method, url or self.base + path, json=body, data=data, params=params,
                                             headers=headers, allow_redirects=False, timeout=timeout) as r:
+                if r.status == 304 and key in self._etags:
+                    return copy.deepcopy(self._etags[key][1])
                 # Never log response bodies: they can hold user content or credentials.
                 if not 200 <= r.status < 300:
                     if r.status == 401:
@@ -169,7 +178,14 @@ class GitHubApp:
                     raise GitHubError(r.status, location=r.headers.get("Location", "") if r.status in (301, 308) else "")
                 if r.status == 204:
                     return None
-                return await r.json(content_type=None)
+                out = await r.json(content_type=None)
+                if key and r.headers.get("ETag"):
+                    # ponytail: plain insertion-order cap; an LRU only if hit rates show it matters
+                    self._etags.pop(key, None)
+                    self._etags[key] = (r.headers["ETag"], copy.deepcopy(out))
+                    if len(self._etags) > 2000:
+                        del self._etags[next(iter(self._etags))]
+                return out
         except GitHubError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
@@ -221,13 +237,15 @@ class GitHubApp:
         return t["token"]
 
     async def request(self, repo: str, method: str, path: str, body: Any = None,
-                      params: Optional[dict] = None) -> Any:
-        return await self._do(method, f"/repos/{repo}{path}", await self.token(repo), body, params, repo)
+                      params: Optional[dict] = None, cache: bool = False) -> Any:
+        return await self._do(method, f"/repos/{repo}{path}", await self.token(repo), body, params, repo, cache=cache)
 
-    async def pages(self, repo: str, path: str, params: Optional[dict] = None) -> AsyncIterator[List[dict]]:
+    async def pages(self, repo: str, path: str, params: Optional[dict] = None,
+                    cache: bool = False) -> AsyncIterator[List[dict]]:
         page = 1
         while True:
-            items = await self.request(repo, "GET", path, params={**(params or {}), "per_page": 100, "page": page})
+            items = await self.request(repo, "GET", path, params={**(params or {}), "per_page": 100, "page": page},
+                                       cache=cache)
             yield items
             if len(items) < 100:
                 return
@@ -259,7 +277,7 @@ class GitHubApp:
         """The issue, followed to wherever it went if it was transferred or its repository renamed.
         A moved issue's repository_url and number differ from what was asked for."""
         try:
-            issue = await self.request(repo, "GET", f"/issues/{number}")
+            issue = await self.request(repo, "GET", f"/issues/{number}", cache=True)
         except GitHubError as e:
             if e.status not in (301, 308):
                 raise
@@ -449,7 +467,7 @@ class GitHubApp:
 
     async def timeline(self, repo: str, number: int) -> List[dict]:
         out: List[dict] = []
-        async for page in self.pages(repo, f"/issues/{number}/timeline"):
+        async for page in self.pages(repo, f"/issues/{number}/timeline", cache=True):
             out.extend(page)
         return out
 
