@@ -45,6 +45,7 @@ TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 BATCH = 10
 # A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
 RETIRE_AFTER = 30 * 86400
+RETIRED_RECHECK = 3600  # how often a retired post's issue is read again, for a reopen with no comment
 # Work a post still owes; one with any of it never retires.
 # Forum tags that show where a report stands, matched by name with spaces and punctuation dropped,
 # so "Fix ready, please test" matches fixready. Checked in this order by status().
@@ -150,6 +151,7 @@ class ForumIssues(commands.Cog):
         self.seen: Dict[int, discord.Thread] = {}
         # Thread ID -> when it last had activity (monotonic), for quick polls while a conversation is live.
         self.hot: Dict[int, float] = {}
+        self.rechecked = 0.0  # monotonic time retired posts last had their issue read
         specs = (("Resolved", "forumissues:resolve", discord.ButtonStyle.success, self.press_resolve),
                  # Offered instead of Resolved while a fix is still in review.
                  ("Close anyway", "forumissues:force", discord.ButtonStyle.danger,
@@ -379,6 +381,9 @@ class ForumIssues(commands.Cog):
                 for gid, data in guilds.items():
                     await self.step(self.discover(self.bot.get_guild(gid), data), "forum discovery")
             hot_repos = set()
+            recheck = discover and time.monotonic() - self.rechecked > RETIRED_RECHECK
+            if recheck:
+                self.rechecked = time.monotonic()
             for data in guilds.values():
                 for p in data["posts"].values():
                     if hot and int(p["thread_id"]) in self.hot:
@@ -388,13 +393,16 @@ class ForumIssues(commands.Cog):
                     forum = data["forums"].get(p["forum_id"])
                     if forum is None or p.get("gave_up"):
                         continue  # a removed forum is no longer monitored
-                    if p.pop("retired", None):
+                    retired = p.pop("retired", None)
+                    if retired:
                         # A message the bot missed (it was down, or the event queue was full) unarchives the
                         # post, which puts it back in the cache with a newer last message than the cursor.
                         t = self.bot.get_channel(int(p["thread_id"]))
                         missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
-                        if discover and not missed:
-                            p["retired"] = True
+                        # A reopen or a new closure with no comment only shows on the issue, so that's read
+                        # hourly. It's a conditional read, so an unchanged issue costs no rate limit.
+                        if discover and not missed and not (recheck and await self.closure_moved(gh, p, retired)):
+                            p["retired"] = retired
                             continue
                         await self.save(p)  # someone wrote in or edited the post: back to polling
                     ok = await self.step(self.process(gh, p, forum), "forum post", p["thread_id"])
@@ -415,6 +423,15 @@ class ForumIssues(commands.Cog):
             # before the comment cursor passes its comments.
             if discover or hot:
                 await self.sweep(gh, guilds, hot_repos if hot else None)
+
+    async def closure_moved(self, gh: GitHubApp, p: dict, retired: Any) -> bool:
+        """Whether a retired post's issue was reopened or closed again. A failed read says no."""
+        try:
+            issue = await gh.issue(p["repo"], p["issue_number"])
+        except Exception:  # noqa: BLE001 - logged and retried at the next recheck
+            log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
+            return False
+        return issue.get("closed_at") != retired
 
     async def count_failure(self, p: dict, ok: bool) -> None:
         if ok and not p.get("failures"):
@@ -620,6 +637,8 @@ class ForumIssues(commands.Cog):
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             p.pop("swept_since", None)
             await self.save(p)
+        if p.get("reopen_note"):
+            await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
         # Resolved buttons come off while the issue is closed and go back on if it reopens.
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
@@ -632,8 +651,7 @@ class ForumIssues(commands.Cog):
         if not fresh:
             if not is_open and closed_at and time.time() - parse_time(closed_at).timestamp() > RETIRE_AFTER \
                     and not any(p.get(k) for k in OWED):
-                # ponytail: a reopen with no comment goes unseen until the post or issue gets one
-                p["retired"] = True
+                p["retired"] = closed_at  # the closure it retired on; any other means the issue moved
                 await self.save(p)
             return
         p.pop("waiting", None)
@@ -658,13 +676,13 @@ class ForumIssues(commands.Cog):
                     await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
                     # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
                     p["waiting"] = {"since": time.time()}
-                    await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
-                                     "Closing it by hand skips that.\n\n"
-                                     f"<!-- discord-confirm-wait:{closed_at} -->")
+                    p["reopen_note"] = closed_at  # saved before the comment, so a failed one is retried
                     # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
                     p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
             await self.save(p)
+            if p.get("reopen_note"):
+                await self.note_reopen(gh, repo, p)
             return
         if not p["resolution"] or p["resolution"]["closed_at"] != closed_at:
             when = parse_time(closed_at)
@@ -898,6 +916,11 @@ class ForumIssues(commands.Cog):
                 data = await a.read()
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
+                if found and "\ufffd" in text:
+                    # Not text: a redacted copy would be corrupt, and the original holds the credential.
+                    kinds += found
+                    body += f"\n\nAttachment (left out, it holds a credential): [{name}]({url})"
+                    continue
                 if found:
                     data, kinds = cleaned.encode(enc), kinds + found
                 branch = bool(found) or "\ufffd" not in text
@@ -1129,6 +1152,14 @@ class ForumIssues(commands.Cog):
             await self.notify(p, offer["text"], True, self.view if offer["view"] == "resolve" else self.force_view)
             p["offers"].pop(0)
             await self.save(p)
+
+    async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
+        """The issue comment saying why the cog reopened it. Kept in p until it posts."""
+        await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
+                         "Closing it by hand skips that.\n\n"
+                         f"<!-- discord-confirm-wait:{p['reopen_note']} -->")
+        del p["reopen_note"]
+        await self.save(p)
 
     async def baseline(self, p: dict) -> None:
         """Where a post starts following its PRs: the repo's comment cursor, and its time for a cursor of 0."""
