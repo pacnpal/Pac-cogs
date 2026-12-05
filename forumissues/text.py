@@ -13,16 +13,30 @@ def utf16_len(text: str) -> int:
 
 
 def fit(content: str, suffix: str = "") -> str:
-    """Trim content so content+suffix fits Discord's 2,000 UTF-16 unit limit, keeping suffix whole."""
+    """Trim content so content+suffix fits Discord's 2,000 UTF-16 unit limit, keeping suffix whole.
+    A cut inside a code block closes it, so the suffix doesn't render as code."""
     limit = DISCORD_LIMIT - utf16_len(suffix)
     if utf16_len(content) <= limit:
         return content + suffix
-    units = 0
+    units, cut = 0, content
     for i, ch in enumerate(content):
         units += 2 if ord(ch) > 0xFFFF else 1
-        if units > limit - 1:
-            return content[:i] + "…" + suffix
-    return content + suffix
+        if units > limit - 7:  # room for the ellipsis and "\n> ```"
+            cut = content[:i]
+            break
+    close = ""
+    if cut.count("```") % 2:
+        close = "\n" + ("> " if cut.rsplit("\n", 1)[-1].startswith(">") else "") + "```"
+    return cut + "…" + close + suffix
+
+
+def clean(text: str) -> str:
+    """GitHub Markdown that Discord shows raw: HTML comments go, <details> flattens, images become links."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"<summary>(.*?)</summary>\s*", r"**\1**\n", text, flags=re.S | re.I)
+    text = re.sub(r"</?details[^>]*>", "", text, flags=re.I)
+    text = re.sub(r"!\[([^\]]*)\]\((\S+?)\)", lambda m: f"{m.group(1) or 'image'}: <{m.group(2)}>", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def safe_filename(name: str) -> str:
@@ -42,11 +56,6 @@ def md_text(name: str) -> str:
 def code_safe(name: str) -> str:
     """Text safe to place inside a single-backtick code span."""
     return name.replace("`", "").replace("\n", " ").replace("\r", " ")
-
-
-def neutralize(text: str) -> str:
-    """Break GitHub @mention syntax so copied Discord text never pings GitHub users or teams."""
-    return text.replace("@", "@​")
 
 
 def strip_mention(slug: str, text: str) -> str:
@@ -69,9 +78,17 @@ def mentions(slug: str, text: str) -> bool:
 
 
 def says_resolved(content: str, bot_id: int) -> bool:
-    """True for a Discord message that is just a bot mention plus the word "resolved"."""
+    """True for a Discord message that is just the word "resolved", with or without a bot mention."""
     text = content.replace(f"<@{bot_id}>", "").replace(f"<@!{bot_id}>", "")
     return re.fullmatch(r"\s*resolved[.!]*\s*", text, re.IGNORECASE) is not None
+
+
+def sounds_resolved(content: str) -> bool:
+    """A short message that sounds like "it works now" without being the exact command. Too loose to act
+    on, so the cog asks instead."""
+    text = content.lower()
+    return (len(text) <= 200 and re.search(r"\b(resolved|fixed|works|working)\b", text) is not None
+            and re.search(r"\b(not|still|no longer|isn't|doesn't|didn't|won't|never)\b|n't\b", text) is None)
 
 
 if __name__ == "__main__":
@@ -89,4 +106,11 @@ if __name__ == "__main__":
     assert mentions("bot", "(@bot)")
     assert says_resolved("<@42> resolved", 42) and says_resolved("Resolved! <@!42>", 42)
     assert not says_resolved("<@42> not resolved yet", 42) and not says_resolved("<@42>", 42)
+    assert says_resolved("resolved", 42)
+    assert sounds_resolved("resolved, thanks!") and sounds_resolved("works now 🎉")
+    assert not sounds_resolved("still not fixed") and not sounds_resolved("it doesn't work")
+    cut = fit(quote("```\n" + "x\n" * 1500), "\n-# hint")
+    assert utf16_len(cut) <= DISCORD_LIMIT and cut.endswith("…\n> ```\n-# hint"), cut[-30:]
+    assert clean("a<!-- m -->\n<details><summary>Why</summary>\nb</details>\n![s](https://x/y.png)") == \
+        "a\n**Why**\nb\ns: <https://x/y.png>"
     print("ok")
