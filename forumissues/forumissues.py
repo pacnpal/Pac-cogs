@@ -1165,7 +1165,8 @@ class ForumIssues(commands.Cog):
     @staticmethod
     def deliver(p: dict, forum: dict, content: str, source: str, said: Optional[str] = None) -> None:
         """Queues content for the post, or for the moderators when what was said (default: content) has a
-        held word in it. Callers pass said so links and repo names in the header don't count."""
+        held word in it. Callers pass said so links and repo names in the header don't count. The
+        commenter's shown name does count, since it's in the header the poster sees."""
         word = held_word(content if said is None else said, forum.get("hold_words", HOLD_WORDS))
         if word is None:
             p["to_discord"].append(content)

@@ -63,7 +63,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.agent.outputs.token }}
           SLUG: ${{ steps.agent.outputs.app-slug }}
-        run: echo "id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)" >> "$GITHUB_OUTPUT"
+        # Assigned first, so a failed lookup fails this step instead of passing an empty id on.
+        run: |
+          id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
       # On an issue_comment, agent mode doesn't know a PR's head branch, so work it out here.
       # Merged PRs are found through the API because a squash merge never makes the branch an
