@@ -46,11 +46,15 @@ jobs:
         run: |
           set -euo pipefail
           owner="${GITHUB_REPOSITORY%%/*}"
+          # The name goes into the agent's tool list, which is split on commas, so a branch such as
+          # `x),Bash,Bash(x` would grant a bare Bash rule. Anything outside this set gets no branch.
+          safe='^[A-Za-z0-9._/-]+$'
           if [ "$IS_PR" = true ]; then
             pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+            ref=$(jq -r .head.ref <<<"$pr")
             # A fork's branch can't be pushed to, so that run only replies.
-            if [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$GITHUB_REPOSITORY" ]; then
-              echo "name=$(jq -r .head.ref <<<"$pr")" >> "$GITHUB_OUTPUT"
+            if [ "$(jq -r .head.repo.full_name <<<"$pr")" = "$GITHUB_REPOSITORY" ] && [[ $ref =~ $safe ]]; then
+              echo "name=$ref" >> "$GITHUB_OUTPUT"
             fi
             exit 0
           fi
@@ -62,6 +66,7 @@ jobs:
           refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$base-" \
             --jq '.[].ref | ltrimstr("refs/heads/")' | sort -V)
           for ref in "$base" $refs; do
+            [[ $ref =~ $safe ]] || continue
             merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$owner:$ref&state=closed" \
               --jq 'map(select(.merged_at != null)) | length')
             if [ "$merged" = 0 ]; then
