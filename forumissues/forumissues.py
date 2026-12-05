@@ -1312,7 +1312,8 @@ class ForumIssues(commands.Cog):
         if not agent and c.get("author_association") not in TRUSTED:
             log.info("left out %s's comment %s: not a member or collaborator of %s", login, c["html_url"], p["repo"])
             return False
-        hint = ("\n-# Reply in this post to answer on GitHub." if every else
+        # Poster mode only takes the poster's replies without a mention, and this is read by everyone in the post.
+        hint = ("\n-# Reply in this post to answer on GitHub." if forum.get("relay") == "all" else
                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
         who = f"<@{p['creator_id']}> " if p["creator_id"] and ping else ""
         # An agent shows under its display name, so its product name never reaches the post.
