@@ -424,7 +424,7 @@ class ForumIssues(commands.Cog):
                     # thread the bot can no longer post in holds back only that direction.
                     if p["announced"]:
                         ok &= await self.step(self.scan(gh, p, forum), "Discord mention scan", p["thread_id"])
-                        ok &= await self.step(self.to_github(gh, p), "comment sync to GitHub", p["thread_id"])
+                        ok &= await self.step(self.to_github(gh, p, forum), "comment sync to GitHub", p["thread_id"])
                         ok &= await self.step(self.to_discord(p, forum), "comment sync to Discord", p["thread_id"])
                         # Cosmetic, so a failure here never counts toward giving up on the post.
                         await self.step(self.seen_check(gh, p), "seen check", p["thread_id"])
@@ -1070,10 +1070,12 @@ class ForumIssues(commands.Cog):
             return True
         return isinstance(user, discord.Member) and thread.permissions_for(user).manage_threads
 
-    async def to_github(self, gh: GitHubApp, p: dict) -> None:
+    async def to_github(self, gh: GitHubApp, p: dict, forum: dict) -> None:
         while p["to_github"]:
-            # Once a pull request for the issue is open, the conversation moves there.
-            body, n = p["to_github"][0], p.get("pr") or p["issue_number"]
+            # Once a pull request for the issue is open, the conversation moves there, in all and poster mode.
+            # Agents and confirm read the timeline in mentions mode too, but a mentioned reply stays on the issue.
+            body = p["to_github"][0]
+            n = (p.get("pr") if forum.get("relay") in AUTO else 0) or p["issue_number"]
             cid = await gh.comment(p["repo"], n, body)
             if n not in p.setdefault("sent_to", []):
                 p["sent_to"].append(n)  # edits find the comment here even once the PR is unlinked
