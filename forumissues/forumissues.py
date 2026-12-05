@@ -534,7 +534,7 @@ class ForumIssues(commands.Cog):
             if p["blocked"] is not None:
                 if p["blocked"]:  # an ignored user's post is dropped without a word
                     await self.notify(p, f"<@{m.author.id}> This post wasn't sent to GitHub: {p['blocked']}. "
-                                         "Ask a moderator if it should be.", True)
+                                         "Ask a moderator if it should be; `fi retry` sends it.", True)
                 log.info("not sending forum post %s to GitHub: %s", p["thread_id"], p["blocked"] or "ignored user")
                 p["gave_up"] = True
                 await self.save(p)
@@ -749,7 +749,9 @@ class ForumIssues(commands.Cog):
     async def follow(self, gh: GitHubApp, p: dict, issue: dict) -> None:
         """Points a post closed as a duplicate at the original, so the poster hears when that one is fixed."""
         canon = await gh.duplicate_of(p["repo"], p["issue_number"])
-        if canon is None or (canon[0].lower(), canon[1]) == (p["repo"].lower(), p["issue_number"]):
+        seen = [(r.lower(), x) for r, x in p.get("followed", [])] + [(p["repo"].lower(), p["issue_number"])]
+        # An original already followed means two issues closed as duplicates of each other: stop there.
+        if canon is None or (canon[0].lower(), canon[1]) in seen:
             p["notified_closures"].append(issue["closed_at"])  # nothing to follow; stays closed quietly
             return await self.save(p)
         target = await gh.issue(*canon)
@@ -790,8 +792,11 @@ class ForumIssues(commands.Cog):
                 try:
                     c = await gh.request(w["repo"], "GET", f"/issues/comments/{w['comment']}", cache=True)
                 except GitHubError as e:
-                    if e.status != 404:
-                        raise
+                    # Gone or moved ends the watch; anything else is tried again next poll. Either way
+                    # the other entries still get checked.
+                    if e.status not in (301, 308, 404, 410):
+                        log.info("could not check 👀 on comment %s: %s", w["comment"], e)
+                        continue
                     c, done = {}, True
                 if (c.get("reactions") or {}).get("eyes"):
                     await self.react(p, w["message"])
