@@ -14,7 +14,7 @@ import discord
 from redbot.core import Config, commands
 from redbot.core.bot import Red
 
-from .github import (ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
+from .github import (ATTACHMENT_BRANCH, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
                      neutralize, parse_time, valid_url)
 from .text import (clean, code_safe, decode, fit, held_word, md_text, mentions, quote, redact, safe_filename,
                    says_resolved, sounds_resolved, strip_mention)
@@ -410,7 +410,8 @@ class ForumIssues(commands.Cog):
                     if retired:
                         # A message the bot missed (it was down, or the event queue was full) unarchives the
                         # post, which puts it back in the cache with a newer last message than the cursor.
-                        t = self.bot.get_channel(int(p["thread_id"]))
+                        # One archived again since is only in what the archive scan saw.
+                        t = self.bot.get_channel(int(p["thread_id"])) or self.seen.get(int(p["thread_id"]))
                         missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
                         # A reopen or a new closure with no comment only shows on the issue, so that's read
                         # hourly. It's a conditional read, so an unchanged issue costs no rate limit.
@@ -726,7 +727,7 @@ class ForumIssues(commands.Cog):
             own = closer == f"{await gh.app_slug()}[bot]".lower()
             comment = "" if own else clean(await gh.closing_comment(repo, issue, when))
             if comment and held_word(comment, forum.get("hold_words", HOLD_WORDS)) is not None:
-                self.deliver(p, forum, fit(quote(comment)), "a closing comment")  # to the mods only
+                self.deliver(p, forum, fit(quote(comment)), "a closing comment", said=comment)  # to the mods only
                 comment = ""
             ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
             content = f"{ping}Your issue was resolved: <{p['issue_url']}>\nCompleted at <t:{int(when.timestamp())}:F>."
@@ -948,15 +949,13 @@ class ForumIssues(commands.Cog):
         10 MiB is scanned for credentials first, whatever its name or type: an extension list would miss
         .npmrc or .pem, and Discord takes an image's type from its name. Small images and text go on the
         branch so they show in the browser.
-        Clean binaries, bigger images, video and audio are streamed into a release asset. Anything else
-        that big can't be scanned, so it's linked to Discord instead. Each line ends with a hidden marker
-        that says where the file is, for tools reading the issue. Also returns what was redacted."""
+        Clean binaries are streamed into a release asset. Anything bigger can't be scanned, so it's linked
+        to Discord instead, media included, since Discord takes the type from the name. Each line ends with a
+        hidden marker that says where the file is, for tools reading the issue. Also returns what was redacted."""
         body, kinds = "", []
         for a in files:
             name = md_text(a.filename)
             image = (a.content_type or "").startswith("image/")
-            # ponytail: Discord sets the type from the file name, so a big file renamed to .mp4 goes up unscanned
-            media = image or (a.content_type or "").startswith(("video/", "audio/"))
             small = a.size <= MAX_ATTACHMENT_BYTES
             branch = False
             if small:
@@ -975,7 +974,7 @@ class ForumIssues(commands.Cog):
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
                 link = await gh.upload(p["repo"], path, data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
-            elif (small or media) and a.size <= MAX_ASSET_BYTES:
+            elif small:  # only scanned files are copied
                 # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}".rstrip(".")
                 link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
