@@ -22,7 +22,7 @@ def fit(content: str, suffix: str = "") -> str:
     for i, ch in enumerate(content):
         units += 2 if ord(ch) > 0xFFFF else 1
         if units > limit - 7:  # room for the ellipsis and "\n> ```"
-            cut = content[:i]
+            cut = content[:i].rstrip("\n")  # a cut after a newline keeps the ellipsis and fence on the quoted line
             break
     close = ""
     if cut.count("```") % 2:
@@ -135,6 +135,9 @@ if __name__ == "__main__":
     assert held_word("**claude[bot]** said", ["claude"]) == "claude" and held_word("claudette", ["claude"]) is None
     assert held_word("ran claude-code", ["claude"]) == "claude"
     assert held_word("use c++ now", ["c++"]) == "c++" and held_word("c++x", ["c++"]) is None
+    for pad in range(4):  # every place the cut can land on a "> x" line, right after its newline included
+        cut = fit(quote("```\n" + "a" * pad + "\n" + "x\n" * 1500), "\n-# hint")
+        assert cut.endswith("…\n> ```\n-# hint"), (pad, cut[-30:])
     assert clean("a<!-- m -->\n<details><summary>Why</summary>\nb</details>\n![s](https://x/y.png)") == \
         "a\n**Why**\nb\ns: <https://x/y.png>"
     print("ok")
