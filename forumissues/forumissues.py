@@ -1204,8 +1204,10 @@ class ForumIssues(commands.Cog):
 
         Whole words, any case. A held comment goes to the mod channel instead.
         """
-        chosen = [] if [w.lower() for w in words] == ["none"] else \
-            list(dict.fromkeys(w.strip().lower() for w in words if w.strip())) or HOLD_WORDS
+        words = [w.strip().lower() for w in words if w.strip()]
+        if "none" in words and words != ["none"]:
+            return await ctx.send("Use `none` by itself to turn holding off.")
+        chosen = [] if words == ["none"] else list(dict.fromkeys(words)) or HOLD_WORDS
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
