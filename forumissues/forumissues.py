@@ -939,9 +939,9 @@ class ForumIssues(commands.Cog):
             if c is None:
                 return
             # The comment may hold a batch: render it again from the messages still there.
-            msgs = []
+            msgs, removed = [], deleted  # removed is key's own delete; a sibling found gone below doesn't skip it
             for i in re.findall(r"discord-message:(\d+)", c["body"].rsplit("\n", 1)[-1]):
-                if i == key and deleted:
+                if i == key and removed:
                     continue
                 try:
                     msgs.append(await thread.fetch_message(int(i)))
