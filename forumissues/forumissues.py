@@ -41,9 +41,6 @@ HOLD_WORDS = ["claude", "anthropic"]
 AUTO = ("all", "poster")
 # GitHub accounts whose comments reach Discord. Anyone else on a public repo could phish the server.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
-# Attachments scanned for credentials before they are copied, besides any text/* type.
-TEXT_FILES = (".txt", ".log", ".py", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".md",
-              ".csv", ".xml", ".sh", ".js", ".ts")
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
 
@@ -707,26 +704,32 @@ class ForumIssues(commands.Cog):
 
     async def attachments(self, gh: GitHubApp, p: dict, url: str,
                           files: List[discord.Attachment]) -> Tuple[str, List[str]]:
-        """Copies files into the repository: Discord's signed attachment URLs expire. Small images go
-        on the branch so they render inline, and so do small text files, after credentials are taken
-        out of them; everything else is streamed into a release asset. Each line ends with a hidden
-        marker that says where the file is, for tools reading the issue. Also returns what was redacted.
-        Text files too big to scan are linked to Discord, never copied unscanned."""
+        """Copies files into the repository: Discord's signed attachment URLs expire. Every file up to
+        10 MB that isn't an image is scanned for credentials first, whatever its name: an extension list
+        would miss .npmrc or .pem. Small images and text go on the branch so they show in the browser.
+        Clean binaries, bigger images, video and audio are streamed into a release asset. Anything else
+        that big can't be scanned, so it's linked to Discord instead. Each line ends with a hidden marker
+        that says where the file is, for tools reading the issue. Also returns what was redacted."""
         body, kinds = "", []
         for a in files:
             name = md_text(a.filename)
             image = (a.content_type or "").startswith("image/")
-            text = (a.content_type or "").startswith("text/") or a.filename.lower().endswith(TEXT_FILES)
-            if (image or text) and a.size <= MAX_ATTACHMENT_BYTES:
-                path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
+            # ponytail: Discord sets the type from the file name, so a big file renamed to .mp4 goes up unscanned
+            media = image or (a.content_type or "").startswith(("video/", "audio/"))
+            small = a.size <= MAX_ATTACHMENT_BYTES
+            branch = image and small
+            if small and not image:
                 data = await a.read()
-                if text and not image:
-                    cleaned, found = redact(data.decode("utf-8", "replace"))
-                    if found:
-                        data, kinds = cleaned.encode(), kinds + found
-                link = await gh.upload(p["repo"], path, data)
+                text = data.decode("utf-8", "replace")
+                cleaned, found = redact(text)
+                if found:
+                    data, kinds = cleaned.encode(), kinds + found
+                branch = bool(found) or "\ufffd" not in text
+            if branch:
+                path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
+                link = await gh.upload(p["repo"], path, await a.read() if image else data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
-            elif a.size <= MAX_ASSET_BYTES and (image or not text):
+            elif (small or media) and a.size <= MAX_ASSET_BYTES:
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}"
                 link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
