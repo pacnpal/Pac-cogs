@@ -16,7 +16,7 @@ from redbot.core.bot import Red
 
 from .github import (ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
                      neutralize, parse_time, valid_url)
-from .text import (clean, code_safe, fit, held_word, md_text, mentions, quote, redact, safe_filename,
+from .text import (clean, code_safe, decode, fit, held_word, md_text, mentions, quote, redact, safe_filename,
                    says_resolved, sounds_resolved, strip_mention)
 
 log = logging.getLogger("red.pac-cogs.forumissues")
@@ -264,6 +264,9 @@ class ForumIssues(commands.Cog):
         """Remembers a changed message, title or opening post so to_github updates the GitHub copy."""
         guild = self.bot.get_guild(guild_id or 0)
         if guild is None or await self.bot.cog_disabled_in_guild(self, guild):
+            return
+        # Most messages in a server aren't in a linked post: don't make them wait out a whole cycle for the lock.
+        if await self.config.guild(guild).posts.get_raw(str(channel_id), default=None) is None:
             return
         async with self.lock:
             p = (await self.config.guild(guild).posts()).get(str(channel_id))
@@ -860,10 +863,10 @@ class ForumIssues(commands.Cog):
             branch = image and small
             if small and not image:
                 data = await a.read()
-                text = data.decode("utf-8", "replace")
+                text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
                 if found:
-                    data, kinds = cleaned.encode(), kinds + found
+                    data, kinds = cleaned.encode(enc), kinds + found
                 branch = bool(found) or "\ufffd" not in text
             if branch:
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
