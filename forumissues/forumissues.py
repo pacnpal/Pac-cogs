@@ -464,12 +464,12 @@ class ForumIssues(commands.Cog):
             if not issue or int(issue.get("number") or 0) <= 0 or not valid_url(issue.get("html_url")):
                 raise GitHubError(0, "GitHub returned an invalid issue; reconcile before retrying")
             p["issue_number"], p["issue_url"] = issue["number"], issue["html_url"]
-            await self.baseline(p)  # tracking starts here, so a failed first refresh can't move it later
+            await self.baseline(gh, p)  # tracking starts here, so a failed first refresh can't move it later
             await self.save(p)
         if "swept" not in p:
             # A post saved before this field existed starts here, ahead of the issue read, so a read that
             # fails still replays what the sweep passes meanwhile.
-            await self.baseline(p)
+            await self.baseline(gh, p)
             await self.save(p)
         try:
             issue = await gh.issue(repo, p["issue_number"])
@@ -517,7 +517,7 @@ class ForumIssues(commands.Cog):
             if p.get("swept") is None:
                 # Saved before the timeline read, so a failed first refresh still replays what the sweep
                 # passes meanwhile, and a PR's history from before tracking started stays out.
-                await self.baseline(p)
+                await self.baseline(gh, p)
                 await self.save(p)
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo, p["issue_number"])
             # Discord replies follow an open PR only while the issue is open too.
@@ -527,12 +527,10 @@ class ForumIssues(commands.Cog):
             backlog = []
             for n in sorted(set(prs) - set(p.get("prs", []))):
                 async for page in gh.pages(repo, f"/issues/{n}/comments"):
-                    # The time bound matters when the baseline cursor was 0: the sweep never saw older comments,
-                    # so nothing from before the baseline gets in. With a cursor the ID bound already keeps history
-                    # out, and the minute of slack covers this host's clock running ahead of GitHub's.
-                    slack = 60 if p["swept"] else 0
+                    # The time bound matters when the baseline cursor was 0: the sweep never saw older comments.
+                    # The baseline is on GitHub's clock, so the only slack is the second created_at rounds off.
                     backlog += [c for c in page if p["swept"] < c["id"] <= swept
-                                and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - slack]
+                                and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 1]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
                 p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, max(since, p.get("swept_since", 0))
@@ -906,13 +904,13 @@ class ForumIssues(commands.Cog):
         del p["reopen_note"]
         await self.save(p)
 
-    async def baseline(self, p: dict) -> None:
-        """Where a post starts following its PRs: the repo's comment cursor, and now.
+    async def baseline(self, gh: GitHubApp, p: dict) -> None:
+        """Where a post starts following its PRs: the repo's comment cursor, and now on GitHub's clock.
 
         Now and not the repo's time: with a cursor of 0 that is when the repo was added, and a PR's comments
-        from before the post would replay."""
+        from before the post would replay. GitHub's clock, since it's compared with comments' created_at."""
         state = (await self.config.repos()).get(p["repo"]) or {}
-        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time()
+        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time() + gh.skew
 
     async def relay(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         me = self.bot.user.id
