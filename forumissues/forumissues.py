@@ -16,8 +16,8 @@ from redbot.core.bot import Red
 
 from .github import (ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
                      neutralize, parse_time, valid_url)
-from .text import (clean, code_safe, fit, md_text, mentions, quote, safe_filename, says_resolved, sounds_resolved,
-                   strip_mention)
+from .text import (clean, code_safe, fit, held_word, md_text, mentions, quote, safe_filename, says_resolved,
+                   sounds_resolved, strip_mention)
 
 log = logging.getLogger("red.pac-cogs.forumissues")
 
@@ -35,6 +35,8 @@ LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
 NEEDED_PERMS = ("view_channel", "read_message_history", "send_messages_in_threads", "manage_threads")
 # How long after a closure the poster can press Still broken to reopen it.
 BROKEN_WINDOW = 14 * 86400
+# GitHub text with one of these words is held for moderators instead of reaching a post.
+HOLD_WORDS = ["claude", "anthropic"]
 
 
 def issue_marker(p: dict) -> str:
@@ -43,6 +45,12 @@ def issue_marker(p: dict) -> str:
 
 def message_url(p: dict, message_id: Union[int, str]) -> str:
     return f"https://discord.com/channels/{p['guild_id']}/{p['thread_id']}/{message_id}"
+
+
+def agents(forum: dict) -> Dict[str, str]:
+    """{login: display name} for the forum's agent accounts. Older configs stored a plain list."""
+    a = forum.get("agents") or {}
+    return {login: "" for login in a} if isinstance(a, list) else a
 
 
 def pr_url(p: dict) -> str:
@@ -81,7 +89,8 @@ class ForumIssues(commands.Cog):
         self.bot = bot
         self.config = Config.get_conf(self, identifier=0x6F72756D49, force_registration=True)
         self.config.register_global(poll_interval=60, blocked_until=0.0, repos={})
-        # forums: {channel_id: {repo, labels, since, scanned, confirm, relay, agents}}; posts: {thread_id: post}
+        # forums: {channel_id: {repo, labels, since, scanned, confirm, close_after, relay, agents, mod_channel,
+        # hold_words}}; posts: {thread_id: post}
         self.config.register_guild(forums={}, posts={})
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
@@ -323,7 +332,7 @@ class ForumIssues(commands.Cog):
                     if p["announced"]:
                         ok &= await self.step(self.scan(gh, p, forum), "Discord mention scan", p["thread_id"])
                         ok &= await self.step(self.to_github(gh, p), "comment sync to GitHub", p["thread_id"])
-                        ok &= await self.step(self.to_discord(p), "comment sync to Discord", p["thread_id"])
+                        ok &= await self.step(self.to_discord(p, forum), "comment sync to Discord", p["thread_id"])
                     if discover:  # counts polls, not the event cycles a mention queues
                         await self.count_failure(p, ok)
             # Sweep after the posts, so an issue recovered from a lost create response is mapped
@@ -533,6 +542,9 @@ class ForumIssues(commands.Cog):
             closer = (issue.get("closed_by") or {}).get("login", "").lower()
             own = closer == f"{await gh.app_slug()}[bot]".lower()
             comment = "" if own else clean(await gh.closing_comment(repo, issue, when))
+            if comment and held_word(comment, forum.get("hold_words", HOLD_WORDS)) is not None:
+                self.deliver(p, forum, fit(quote(comment)), "a closing comment")  # to the mods only
+                comment = ""
             ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
             content = f"{ping}Your issue was resolved: <{p['issue_url']}>\nCompleted at <t:{int(when.timestamp())}:F>."
             if comment:
@@ -645,7 +657,8 @@ class ForumIssues(commands.Cog):
             users = [discord.Object(int(p["creator_id"]))] if mention and p["creator_id"] else False
             nonce = hashlib.sha256(f"{p['thread_id']}:{content}".encode()).hexdigest()[:24]
             extra = {"view": view} if view else {}
-            sent = await thread.send(content, nonce=nonce, **extra,
+            # No link previews: a GitHub link would unfurl into a card naming whoever wrote it.
+            sent = await thread.send(content, nonce=nonce, **extra, suppress_embeds=True,
                                      allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users))
         if view is self.view and str(sent.id) not in p.setdefault("buttons", []):
             p["buttons"].append(str(sent.id))
@@ -772,7 +785,16 @@ class ForumIssues(commands.Cog):
             else:
                 await gh.request(repo, "PATCH", f"/issues/comments/{cid}", {"body": neutralize(await self.relay(gh, p, m))})
 
-    async def to_discord(self, p: dict) -> None:
+    async def to_discord(self, p: dict, forum: dict) -> None:
+        while p.get("to_mods"):
+            channel = self.bot.get_channel(int(forum.get("mod_channel") or 0))
+            if isinstance(channel, discord.abc.Messageable):
+                await channel.send(p["to_mods"][0], suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                log.warning("held a GitHub comment for forum post %s; set a mod channel with fi modchannel to see "
+                            "held comments", p["thread_id"])
+            p["to_mods"].pop(0)
+            await self.save(p)
         while p["to_discord"]:
             await self.notify(p, p["to_discord"][0], True)  # pings the post's creator
             p["to_discord"].pop(0)
@@ -827,6 +849,17 @@ class ForumIssues(commands.Cog):
             state["cursor"], state["since"] = c["id"], created.timestamp()
         await self.config.repos.set_raw(repo, value=state)
 
+    @staticmethod
+    def deliver(p: dict, forum: dict, content: str, source: str) -> None:
+        """Queues content for the post, or for the moderators when it has a held word in it."""
+        word = held_word(content, forum.get("hold_words", HOLD_WORDS))
+        if word is None:
+            p["to_discord"].append(content)
+            return
+        log.info("held %s for forum post %s: it says %r", source, p["thread_id"], word)
+        p.setdefault("to_mods", []).append(fit(
+            f"Held for <#{p['thread_id']}> because it says `{word}`. Post it yourself if it's fine:\n{content}"))
+
     def from_github(self, slug: str, p: dict, forum: dict, c: dict, ping: bool = True) -> bool:
         """Queues comment c for p's post if it belongs there; True when it did."""
         number = int(c["issue_url"].rsplit("/", 1)[1])
@@ -841,14 +874,17 @@ class ForumIssues(commands.Cog):
         if p["issue_number"] != number and not on_pr:
             return False
         # Listed agents always come through, so an AI agent's replies reach the poster on a PR too.
-        agent = login.lower() in forum.get("agents", [])
+        names = agents(forum)
+        agent = login.lower() in names
         if not (mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot"))):
             return False
         hint = ("\n-# Reply in this post to answer on GitHub." if every else
                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
         who = f"<@{p['creator_id']}> " if p["creator_id"] and ping else ""
-        content = f"{who}**{login}** commented on GitHub: <{c['html_url']}>\n{quote(clean(strip_mention(slug, body)))}"
-        p["to_discord"].append(fit(content, hint))
+        # An agent shows under its display name, so its product name never reaches the post.
+        content = (f"{who}**{md_text(names.get(login.lower()) or login)}** commented on GitHub: <{c['html_url']}>\n"
+                   f"{quote(clean(strip_mention(slug, body)))}")
+        self.deliver(p, forum, fit(content, hint), c["html_url"])
         return True
 
     # ---- commands -----------------------------------------------------------------------------
@@ -931,7 +967,8 @@ class ForumIssues(commands.Cog):
                 old = forums.get(str(forum.id), {})
                 forums[str(forum.id)] = {"repo": repo, "labels": labels_list, "confirm": old.get("confirm", False),
                                          "close_after": old.get("close_after", 14),
-                                         "relay": old.get("relay", "mentions"), "agents": old.get("agents", []),
+                                         "relay": old.get("relay", "mentions"), "agents": old.get("agents", {}),
+                                         "mod_channel": old.get("mod_channel"), "hold_words": old.get("hold_words", HOLD_WORDS),
                                          "since": old.get("since", time.time()), "scanned": old.get("scanned", 0)}
             async with self.config.repos() as repos:
                 repos.setdefault(repo, {"cursor": 0, "since": time.time()})
@@ -960,7 +997,8 @@ class ForumIssues(commands.Cog):
         lines = [f"<#{cid}> → `{f['repo']}`" + (f" ({', '.join(f['labels'])})" if f["labels"] else "")
                  + (", relays every reply" if f.get("relay") == "all" else "")
                  + (f", poster confirms (closes after {f.get('close_after', 14)} quiet days)" if f.get("confirm") else "")
-                 + (f", agents {', '.join(f['agents'])}" if f.get("agents") else "") for cid, f in forums.items()]
+                 + (", agents " + ", ".join(f"{a} as {n}" if n else a for a, n in agents(f).items()) if f.get("agents") else "")
+                 + (f", held comments go to <#{f['mod_channel']}>" if f.get("mod_channel") else "") for cid, f in forums.items()]
         await ctx.send("\n".join(lines), allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="confirm")
@@ -1012,11 +1050,17 @@ class ForumIssues(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def fi_agent(self, ctx: commands.Context, forum: discord.ForumChannel, *logins: str) -> None:
-        """Always relay comments from these GitHub accounts to the post, like an AI agent's `claude[bot]`.
+        """Always relay comments from these GitHub accounts to the post, like an AI agent's App.
 
-        They come through on the issue and on linked pull requests, mention or not. Give no logins to clear the list.
+        They come through on the issue and on linked pull requests, mention or not. Add `=Name` to show
+        the account under another name in Discord: `[p]fi agent #bugs "my-agent[bot]=Support"`.
+        Give no logins to clear the list.
         """
-        names = list(dict.fromkeys(login.strip().lower() for login in logins if login.strip()))
+        names: Dict[str, str] = {}
+        for item in logins:
+            login, _, name = item.partition("=")
+            if login.strip():
+                names[login.strip().lower()] = name.strip()[:80]
         bad = [n for n in names if not LOGIN_RE.match(n)]
         if bad:
             return await ctx.send(f"Not GitHub logins: {', '.join(bad)}")
@@ -1025,8 +1069,42 @@ class ForumIssues(commands.Cog):
                 if str(forum.id) not in forums:
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["agents"] = names
-        await ctx.send(f"Comments by {', '.join(f'`{n}`' for n in names)} always reach posts in {forum.mention}."
+        shown = ", ".join(f"`{a}` as **{md_text(n)}**" if n else f"`{a}`" for a, n in names.items())
+        await ctx.send(f"Comments by {shown} always reach posts in {forum.mention}."
                        if names else f"No agent accounts for {forum.mention}.", allowed_mentions=discord.AllowedMentions.none())
+
+    @fi.command(name="modchannel")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_modchannel(self, ctx: commands.Context, forum: discord.ForumChannel,
+                            channel: Optional[discord.TextChannel] = None) -> None:
+        """Where GitHub comments held back from a post go, so a moderator can read them. None just logs them."""
+        async with self.lock:
+            async with self.config.guild(ctx.guild).forums() as forums:
+                if str(forum.id) not in forums:
+                    return await ctx.send("That forum is not watched.")
+                forums[str(forum.id)]["mod_channel"] = str(channel.id) if channel else None
+        await ctx.send(f"Held comments for {forum.mention} go to {channel.mention}." if channel else
+                       f"Held comments for {forum.mention} are only logged.")
+
+    @fi.command(name="holdwords")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_holdwords(self, ctx: commands.Context, forum: discord.ForumChannel, *words: str) -> None:
+        """Words that hold a GitHub comment back from a post. No words resets to `claude anthropic`; `none` turns it off.
+
+        Whole words, any case. A held comment goes to the mod channel instead.
+        """
+        chosen = [] if [w.lower() for w in words] == ["none"] else \
+            list(dict.fromkeys(w.strip().lower() for w in words if w.strip())) or HOLD_WORDS
+        async with self.lock:
+            async with self.config.guild(ctx.guild).forums() as forums:
+                if str(forum.id) not in forums:
+                    return await ctx.send("That forum is not watched.")
+                forums[str(forum.id)]["hold_words"] = chosen
+        await ctx.send(f"Comments for {forum.mention} saying {', '.join(f'`{w}`' for w in chosen)} are held back."
+                       if chosen else f"Nothing is held back for {forum.mention}.",
+                       allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="setup")
     async def fi_setup(self, ctx: commands.Context) -> None:

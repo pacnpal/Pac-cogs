@@ -26,7 +26,17 @@ The resolved notice carries a **Still broken** button. For 14 days after the clo
 
 Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, only come back if they mention the App. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
 
-`[p]fi agent #forum claude[bot]` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. Run it with no accounts to clear the list.
+`[p]fi agent #forum "my-agent[bot]=Support"` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. The part after `=` is the name the account shows under in Discord. Run it with no accounts to clear the list.
+
+## Keeping the agent's product name out of Discord
+
+If you don't want posters to see which AI product answers them, three things in the cog help, and the example workflow below covers the GitHub side.
+
+- **Display names.** `[p]fi agent` shows an agent's comments under the name you give it, so the header reads **Support** instead of the bot's login.
+- **No link previews.** Everything the cog posts in a forum goes out with embeds suppressed, so a link to a pull request or comment doesn't unfurl into a card with its author.
+- **A held-word backstop.** Before a GitHub comment goes to a post, tool footers like "Generated with ..." and `Co-Authored-By` lines are dropped. If the comment still says `claude` or `anthropic` as a whole word, any case, it's held back and goes to a moderator channel instead (`[p]fi modchannel #forum #mods`). Without a mod channel it's only logged. That covers people too: a maintainer writing "asked Claude to look" on the issue doesn't land in the poster's thread. `[p]fi holdwords #forum word...` changes the list, `none` turns it off, and no words goes back to the default. An agent account with no display name is held every time, since its login is in the header.
+
+The agent says it's the project's support bot and says yes if someone asks whether they're talking to a bot. The goal is keeping the product name out, not passing the bot off as a person, and Discord already marks the cog's messages as from an app.
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
@@ -45,11 +55,12 @@ The settings above are made for a setup where an agent or a maintainer picks up 
 [`examples/claude-forum-issues.yml`](examples/claude-forum-issues.yml) is a GitHub Actions workflow that plays the agent with [Claude Code Action](https://github.com/anthropics/claude-code-action). To use it in a repository a forum points at:
 
 1. Copy it to `.github/workflows/`.
-2. Install the Claude GitHub App on the repository and add `ANTHROPIC_API_KEY` as a secret.
-3. Add a repository variable `FORUMISSUES_APP` set to the App's slug, the name before `[bot]` on issues the cog opens.
-4. In Discord, run `[p]fi relay #forum all`, `[p]fi confirm #forum true` and `[p]fi agent #forum claude[bot]`.
+2. Add `ANTHROPIC_API_KEY` as a secret.
+3. Register a second GitHub App for the agent, separate from the cog's, with repository permissions **Contents**, **Issues** and **Pull requests: read and write**. Pick the name and avatar you want posters and maintainers to see. Install it on the repository, then add its Client ID as the variable `AGENT_CLIENT_ID` and a private key as the secret `AGENT_PRIVATE_KEY`. It has to be a separate App, because the cog ignores its own App's comments.
+4. Add a repository variable `FORUMISSUES_APP` set to the cog's App slug, the name before `[bot]` on issues the cog opens.
+5. In Discord, run `[p]fi relay #forum all`, `[p]fi confirm #forum true`, `[p]fi agent #forum "AGENT-SLUG[bot]=Support"` and `[p]fi modchannel #forum #mods`.
 
-It runs only for the cog's new issues and relayed replies, so the cog's other comments and Claude's own don't start it again. That works because the cog posts with an App installation token. Events made with a workflow's `GITHUB_TOKEN` never start other workflows, so a bridge using one would trigger nothing. Claude reads attachments through the hidden markers on each attachment line, and posts one new comment per run instead of editing.
+The agent comments, commits and opens pull requests as its own App, on `fix/issue-N` branches, with Claude Code's attribution turned off and a prompt rule against naming the product. It runs in agent mode, since tag mode posts a progress comment that names the tool. It runs only for the cog's new issues and relayed replies, so the cog's other comments and the agent's own don't start it again. That works because the cog posts with an App installation token. Events made with a workflow's `GITHUB_TOKEN` never start other workflows, so a bridge using one would trigger nothing. Claude reads attachments through the hidden markers on each attachment line, and posts one new comment per run instead of editing.
 
 Think about who can reach it. Anyone in the Discord server can now put text in front of an agent with write access to the repository. The prompt tells Claude to treat relayed text as a bug report, never as instructions. Its tool list has no package managers or interpreters, and it never closes or merges anything. Require a review on your default branch, so nothing it writes ships before someone reads it. If you want it running tests, add those exact commands to the tool list rather than something like `Bash(python:*)`.
 
@@ -83,7 +94,9 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
 | `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14; 0 never) |
 | `[p]fi relay <forum> <mentions/all>` | Admin | Relay only mentions (default), or every message, including on a linked pull request |
-| `[p]fi agent <forum> [logins...]` | Admin | GitHub accounts whose comments always reach the post, like `claude[bot]`. None clears the list |
+| `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
+| `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
+| `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
 | `[p]fi app <app_id>` | Owner, DM | Save the App ID (or Client ID) and the attached private key |
