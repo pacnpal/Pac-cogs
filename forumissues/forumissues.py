@@ -558,7 +558,7 @@ class ForumIssues(commands.Cog):
             p["waiting"] = None
             await self.save(p)
         elif w and (w.get("closing") or is_open):
-            await self.nudge(gh, p, forum, w, is_open)
+            await self.nudge(gh, p, forum, w, issue)
         if not fresh:
             return
         p.pop("waiting", None)
@@ -647,8 +647,9 @@ class ForumIssues(commands.Cog):
         p["buttons_on"] = on
         await self.save(p)
 
-    async def nudge(self, gh: GitHubApp, p: dict, forum: dict, w: dict, is_open: bool) -> None:
+    async def nudge(self, gh: GitHubApp, p: dict, forum: dict, w: dict, issue: dict) -> None:
         """A merged fix the poster hasn't confirmed: a reminder halfway, then a close at close_after days."""
+        is_open = issue.get("state") == "open"
         days = forum.get("close_after", 14)
         age = time.time() - w["since"]
         repo, n = p["repo"], p["issue_number"]
@@ -661,6 +662,10 @@ class ForumIssues(commands.Cog):
                 await self.save(p)
             if is_open:  # also a retry after a PATCH that never landed
                 await gh.request(repo, "PATCH", f"/issues/{n}", {"state": "closed", "state_reason": "completed"})
+            elif (issue.get("closed_by") or {}).get("login", "").lower() != f"{await gh.app_slug()}[bot]".lower():
+                p["waiting"] = None  # a maintainer closed it before the retry; their close stands without our comment
+                await self.save(p)
+                return
             await gh.comment(repo, n, f"Closed because the Discord poster didn't reply within {days} days of the fix "
                                       "being merged. Reopen it if it's still broken.\n\n"
                                       f"<!-- discord-timeout:{int(w['since'])} -->")
