@@ -152,8 +152,9 @@ class GitHubApp:
             **(extra or {}),
         }
         key = f"{url or self.base + path}?{sorted((params or {}).items())}" if cache and method == "GET" else ""
-        if key in self._etags:
-            headers["If-None-Match"] = self._etags[key][0]
+        cached = self._etags.get(key) if key else None  # held, so an eviction mid-request can't lose the 304's copy
+        if cached:
+            headers["If-None-Match"] = cached[0]
         try:
             # A 10 MiB upload is ~13 MB of base64, too much for the session's 15s on a slow uplink.
             # A streamed asset only has to keep moving.
@@ -161,8 +162,8 @@ class GitHubApp:
                        aiohttp.ClientTimeout(total=300) if method == "PUT" else self.session.timeout)
             async with self.session.request(method, url or self.base + path, json=body, data=data, params=params,
                                             headers=headers, allow_redirects=False, timeout=timeout) as r:
-                if r.status == 304 and key in self._etags:
-                    return copy.deepcopy(self._etags[key][1])
+                if r.status == 304 and cached:
+                    return copy.deepcopy(cached[1])
                 # Never log response bodies: they can hold user content or credentials.
                 if not 200 <= r.status < 300:
                     if r.status == 401:
@@ -182,6 +183,8 @@ class GitHubApp:
                 if key and r.headers.get("ETag"):
                     # ponytail: plain insertion-order cap; an LRU only if hit rates show it matters
                     self._etags.pop(key, None)
+                    # ponytail: copies on store and hit, since callers may change what they get. Drop the
+                    # copies if a profile shows them; it means every caller treating responses as read-only.
                     self._etags[key] = (r.headers["ETag"], copy.deepcopy(out))
                     if len(self._etags) > 2000:
                         del self._etags[next(iter(self._etags))]
