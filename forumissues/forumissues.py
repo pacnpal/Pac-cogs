@@ -607,7 +607,7 @@ class ForumIssues(commands.Cog):
             own = closer == f"{await gh.app_slug()}[bot]".lower()
             comment = "" if own else clean(await gh.closing_comment(repo, issue, when))
             if comment and held_word(comment, forum.get("hold_words", HOLD_WORDS)) is not None:
-                self.deliver(p, forum, fit(quote(comment)), "a closing comment")  # to the mods only
+                self.deliver(p, forum, fit(quote(comment)), "a closing comment", said=comment)  # to the mods only
                 comment = ""
             ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
             content = f"{ping}Your issue was resolved: <{p['issue_url']}>\nCompleted at <t:{int(when.timestamp())}:F>."
