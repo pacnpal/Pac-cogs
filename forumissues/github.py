@@ -5,6 +5,7 @@ import asyncio
 import base64
 import copy
 import email.utils
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,7 @@ MAX_ATTACHMENT_BYTES = 10 << 20
 MAX_ASSET_BYTES = 2 << 30  # GitHub's limit per release asset
 MAX_RELEASE_ASSETS = 1000  # per release; the cog rolls over to discord-attachments-2 and so on
 MAX_CACHE_BYTES = 32 << 20  # conditional-read cache, by response size on the wire
+MAX_CACHE_ENTRIES = 2000
 RELEASE_BODY = "Attachments copied from Discord forum posts by the ForumIssues cog. Don't delete these assets: issues link to them.\n"
 
 _HINTS = {
@@ -195,7 +197,6 @@ class GitHubApp:
                     return None
                 out = await r.json(content_type=None)
                 if key and r.headers.get("ETag"):
-                    # ponytail: plain insertion-order cap; an LRU only if hit rates show it matters
                     self._uncache(key)
                     # ponytail: copies on store and hit, since callers may change what they get. Drop the
                     # copies if a profile shows them; it means every caller treating responses as read-only.
@@ -203,8 +204,12 @@ class GitHubApp:
                     self._etags[key] = (r.headers["ETag"], copy.deepcopy(out), size)
                     self._cache_bytes += size
                     # The wire size stands in for memory, which runs a few times higher once parsed.
-                    while len(self._etags) > 2000 or self._cache_bytes > MAX_CACHE_BYTES:
-                        self._uncache(next(iter(self._etags)))
+                    # Evicts at random. Every poll reads the same keys in the same order, so past the cap, oldest
+                    # first (or LRU) drops each entry just before its next read and nothing hits. Random keeps
+                    # about cap / working set of them hitting.
+                    # ponytail: raise the caps if hit rates matter past a few thousand open posts.
+                    while len(self._etags) > MAX_CACHE_ENTRIES or self._cache_bytes > MAX_CACHE_BYTES:
+                        self._uncache(random.choice([k for k in self._etags if k != key] or [key]))
                 return out
         except GitHubError:
             raise
