@@ -43,7 +43,9 @@ The settings above are made for a setup where an agent or a maintainer picks up 
 
 It runs only for the cog's new issues and relayed replies, so the cog's other comments and Claude's own don't start it again. That works because the cog posts with an App installation token. Events made with a workflow's `GITHUB_TOKEN` never start other workflows, so a bridge using one would trigger nothing. Claude reads attachments through the hidden markers on each attachment line, and posts one new comment per run instead of editing.
 
-Think about who can reach it. Anyone in the Discord server can now put text in front of an agent with write access to the repository. The prompt tells Claude to treat relayed text as a bug report, never as instructions. Its tool list has no package managers or interpreters, and it never closes or merges anything. Require a review on your default branch, so nothing it writes ships before someone reads it. If you want it running tests, add those exact commands to the tool list rather than something like `Bash(python:*)`.
+Each issue gets one branch at a time. A follow-up after a fix merged starts a new branch, and later replies keep using it until that fix merges too. Runs that write to the same branch wait for each other, including a reply on the issue and one on its pull request. On a pull request from a fork, Claude only replies, since it can't push there.
+
+Think about who can reach it. Anyone in the Discord server can now put text in front of an agent with write access to the repository. The prompt tells Claude to treat relayed text as a bug report, never as instructions. Its tool list has no package managers or interpreters, it can push only to the run's own branch with one exact command, and it never closes or merges anything. Require a review on your default branch, so nothing it writes ships before someone reads it. If you want it running tests, add those exact commands to the tool list rather than something like `Bash(python:*)`.
 
 Text copied from Discord still has its `@` broken, so posters can't trigger GitHub bots by mentioning them.
 

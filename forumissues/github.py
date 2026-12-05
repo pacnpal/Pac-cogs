@@ -308,19 +308,26 @@ class GitHubApp:
                     "tag_name": tag, "target_commitish": ATTACHMENT_BRANCH, "name": "Discord attachments",
                     "body": RELEASE_BODY, "make_latest": "false"})
                 assets: Dict[str, str] = {}
+                starters: Dict[str, int] = {}
             else:
                 if (found.get("body") or "").replace("\r\n", "\n") != RELEASE_BODY:
                     raise GitHubError(0, f"{repo} has a release tagged {tag} that this cog didn't make; rename it")
-                assets = {}
+                assets, starters = {}, {}
                 async for page in self.pages(repo, f"/releases/{found['id']}/assets"):
-                    assets.update((a["name"], a["browser_download_url"]) for a in page)
-            if len(assets) < MAX_RELEASE_ASSETS or refresh:
+                    for a in page:
+                        # A failed upload can leave an empty asset in state "starter"; it's no copy.
+                        if a.get("state", "uploaded") == "uploaded":
+                            assets[a["name"]] = a["browser_download_url"]
+                        else:
+                            starters[a["name"]] = a["id"]
+            count = len(assets) + len(starters)
+            if count < MAX_RELEASE_ASSETS or refresh:
                 upload = (found.get("upload_url") or "").split("{", 1)[0]
                 # The upload carries the repo token, so it only goes to this GitHub's own hosts.
                 api = urlsplit(self.base).hostname or ""
                 if not valid_url(upload) or urlsplit(upload).hostname not in (api, api.replace("api.", "uploads.", 1)):
                     raise GitHubError(0, "GitHub returned an unexpected release upload URL")
-                rel = {"index": i, "tag": tag, "upload": upload, "assets": assets, "count": len(assets)}
+                rel = {"index": i, "tag": tag, "upload": upload, "assets": assets, "starters": starters, "count": count}
                 self._releases[repo] = rel
                 return rel
             i += 1
@@ -332,6 +339,10 @@ class GitHubApp:
         rel = await self._release(repo)
         if name in rel["assets"]:
             return rel["assets"][name], rel["tag"]
+        stale = rel["starters"].pop(name, None)
+        if stale:  # GitHub wants a failed upload's empty asset gone before the name is used again
+            await self.request(repo, "DELETE", f"/releases/assets/{stale}")
+            rel["count"] -= 1
         token = await self.token(repo)
         try:
             async with self.session.get(src, timeout=aiohttp.ClientTimeout(total=None, sock_read=300)) as d:
@@ -347,7 +358,7 @@ class GitHubApp:
                 raise
             rel = await self._release(repo, refresh=True)
             if name not in rel["assets"]:
-                raise
+                raise  # a half-done upload under the name is in rel["starters"] now; the retry clears it
             return rel["assets"][name], rel["tag"]
         link = (asset or {}).get("browser_download_url")
         if not valid_url(link):
