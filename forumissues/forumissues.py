@@ -550,7 +550,7 @@ class ForumIssues(commands.Cog):
             await self.save(p)
         if p.get("reopen_note"):
             await self.note_reopen(gh, repo, p)  # a reopen comment that failed last time
-        # Resolved buttons go grey while the issue is closed and come back if it reopens.
+        # Resolved buttons come off while the issue is closed and go back on if it reopens.
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
         w = p.get("waiting")
