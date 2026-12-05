@@ -253,6 +253,12 @@ class ForumIssues(commands.Cog):
         await self.queue_edit(payload.guild_id, payload.channel_id, str(payload.message_id), True)
 
     @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        # A moderator's purge arrives as one event, often to take something sensitive down.
+        for mid in payload.message_ids:
+            await self.queue_edit(payload.guild_id, payload.channel_id, str(mid), True)
+
+    @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
         if before.name != after.name:
             await self.queue_edit(after.guild.id, after.id, "title", False)
@@ -489,7 +495,8 @@ class ForumIssues(commands.Cog):
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
         # Listed agents count too: their comments on a linked PR come through in either relay mode.
-        follow = forum.get("relay") == "all" or forum.get("agents") or p.get("pr")
+        # Confirm counts as well: pressing Resolved asks first while a fixing PR is still open.
+        follow = forum.get("relay") == "all" or forum.get("agents") or p.get("pr") or forum.get("confirm")
         if (is_open and follow) or (fresh and forum.get("confirm")):
             state = (await self.config.repos()).get(repo) or {}
             swept, since = state.get("cursor", 0), state.get("since", 0)
@@ -1043,21 +1050,23 @@ class ForumIssues(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def fi_confirm(self, ctx: commands.Context, forum: discord.ForumChannel, enabled: bool,
-                         close_after: commands.Range[int, 0, 365] = 14) -> None:
+                         close_after: Optional[commands.Range[int, 0, 365]] = None) -> None:
         """Let posters decide when their issue is resolved.
 
         Posters get a Resolved button, and can also send `@bot resolved`. Either closes the issue as
         completed. Moderators with Manage Threads can do it too. When a merged pull request closes the
         issue with "fixes #N", the issue is reopened until the poster confirms. Closing by hand stands.
         If the poster doesn't answer after a merge, they get a reminder halfway through `close_after`
-        days and the issue closes at the end. 0 waits forever.
+        days and the issue closes at the end. 0 waits forever. Left out, it keeps its setting (14 at first).
         """
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["confirm"] = enabled
-                forums[str(forum.id)]["close_after"] = close_after
+                if close_after is not None:
+                    forums[str(forum.id)]["close_after"] = close_after
+                close_after = forums[str(forum.id)].get("close_after", 14)
         wait = (f" If the poster goes quiet after a fix is merged, the issue closes after {close_after} days."
                 if enabled and close_after else "")
         await ctx.send(f"Issues from {forum.mention} {'now wait' if enabled else 'no longer wait'} for the poster "
