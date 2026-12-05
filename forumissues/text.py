@@ -68,6 +68,12 @@ def mentions(slug: str, text: str) -> bool:
     return strip_mention(slug, text) != text
 
 
+def says_resolved(content: str, bot_id: int) -> bool:
+    """True for a Discord message that is just a bot mention plus the word "resolved"."""
+    text = content.replace(f"<@{bot_id}>", "").replace(f"<@!{bot_id}>", "")
+    return re.fullmatch(r"\s*resolved[.!]*\s*", text, re.IGNORECASE) is not None
+
+
 if __name__ == "__main__":
     assert quote("a\r\nb\n") == "> a\n> b"
     assert fit("x" * 1990, "y" * 5) == "x" * 1990 + "y" * 5
@@ -81,4 +87,6 @@ if __name__ == "__main__":
     assert not mentions("bot", "ping @bot-two please")
     assert strip_mention("bot", "x@bot") == "x@bot"
     assert mentions("bot", "(@bot)")
+    assert says_resolved("<@42> resolved", 42) and says_resolved("Resolved! <@!42>", 42)
+    assert not says_resolved("<@42> not resolved yet", 42) and not says_resolved("<@42>", 42)
     print("ok")

@@ -8,6 +8,8 @@ People can keep talking to the issue from Discord. A message in the post that me
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
+With `[p]fi confirm #forum true`, the poster decides when they're done. Sending `@bot resolved` in the post closes the issue on GitHub as completed, with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else's `@bot resolved` is relayed as a normal comment. If the issue is already closed, the cog leaves it alone, so it never turns a "not planned" into "completed". Maintainers can still close issues on GitHub themselves.
+
 ## Setup
 
 1. Turn on the **Message Content** intent for your bot in the Discord developer portal.
@@ -34,6 +36,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | --- | --- | --- |
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
+| `[p]fi confirm <forum> <true/false>` | Admin | Let posters close their issue with `@bot resolved`. Off by default |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
 | `[p]fi app <app_id>` | Owner, DM | Save the App ID (or Client ID) and the attached private key |
