@@ -681,8 +681,9 @@ class ForumIssues(commands.Cog):
         thread = await self.post_thread(p)
         try:
             await thread.get_partial_message(int(message_id)).add_reaction("\N{EYES}")
-        except (discord.Forbidden, discord.NotFound):
-            pass  # no Add Reactions permission, or the message is gone; it's only a courtesy
+        except discord.HTTPException as e:
+            # Only a courtesy: a missing permission, a deleted message or an archived post mustn't hold up the rest.
+            log.info("could not add 👀 in thread %s: %s", p["thread_id"], discord_hint(e))
 
     async def seen_check(self, gh: GitHubApp, p: dict) -> None:
         """Mirrors a 👀 the agent puts on a relayed comment onto the Discord message it came from."""
@@ -716,7 +717,8 @@ class ForumIssues(commands.Cog):
         named = {squash(t.name): t for t in forum.available_tags}
 
         def find(key: str) -> Optional[discord.ForumTag]:
-            return next((t for name, t in named.items() if name.startswith(key)), None)
+            # Exact names only, so a poster's "Open source" tag is neither taken for Open nor removed.
+            return named.get(key) or named.get(squash(STATUS_TAGS[key]))
         ours = {find(k) for k in STATUS_TAGS} - {None}
         tags = [t for t in thread.applied_tags if t not in ours]
         new = find(want)
@@ -1550,6 +1552,13 @@ class ForumIssues(commands.Cog):
              "notified_closures": [issue["closed_at"]] if issue.get("closed_at") else [], "resolution": None,
              "cursor": str(thread.last_message_id or thread.id), "to_github": [], "to_discord": []}
         async with self.lock:
+            posts = await self.config.guild(ctx.guild).posts()
+            if str(thread.id) in posts:
+                return await ctx.send("That post is already tracked. Use `fi unlink` first, or `fi retry` to resume it.")
+            other = next((t for t, q in posts.items() if q.get("repo", "").lower() == p["repo"].lower()
+                          and q.get("issue_number") == p["issue_number"]), None)
+            if other:
+                return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
         await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>.")

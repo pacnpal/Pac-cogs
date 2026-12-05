@@ -492,7 +492,8 @@ class GitHubApp:
 
     async def duplicate_of(self, repo: str, number: int) -> Optional[Tuple[str, int]]:
         """The issue this one was closed as a duplicate of, as (repo, number). REST's marked_as_duplicate
-        timeline event doesn't name it, so this asks GraphQL. None when GitHub doesn't say or can't show it."""
+        timeline event doesn't name it, so this asks GraphQL. None when GitHub doesn't say or can't show it.
+        Raises when the query fails, so a hiccup doesn't count as "no original"."""
         owner, name = repo.split("/", 1)
         query = ("query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){"
                  "timelineItems(itemTypes:[MARKED_AS_DUPLICATE_EVENT],last:1){nodes{...on MarkedAsDuplicateEvent{"
@@ -501,7 +502,11 @@ class GitHubApp:
         url = self.base[:-len("/v3")] + "/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
         out = await self._do("POST", "", await self.token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
                              repo=repo, url=url)
-        node = (out or {}).get("data") or {}
+        if not isinstance(out, dict) or out.get("errors") or not out.get("data"):
+            # A failed query isn't an answer: retry next poll rather than close quietly for good.
+            err = ((out or {}).get("errors") or [{}])[0] if isinstance(out, dict) else {}
+            raise GitHubError(0, f"GitHub GraphQL: {err.get('message') or 'no data'}")
+        node = out["data"]
         for key in ("repository", "issue", "timelineItems"):
             node = node.get(key) or {}
         nodes = node.get("nodes") or [{}]
