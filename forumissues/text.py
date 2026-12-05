@@ -49,7 +49,8 @@ def clean(text: str) -> str:
 def held_word(text: str, words: "list[str]") -> "str | None":
     """The first of words that text contains as a whole word, any case."""
     for w in words:
-        if re.search(rf"\b{re.escape(w)}\b", text, re.I):
+        # Lookarounds, not \b: \b needs a word character at the edge, so "c++" could never match.
+        if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.I):
             return w
     return None
 
@@ -133,6 +134,7 @@ if __name__ == "__main__":
     assert clean(human) == human
     assert held_word("**claude[bot]** said", ["claude"]) == "claude" and held_word("claudette", ["claude"]) is None
     assert held_word("ran claude-code", ["claude"]) == "claude"
+    assert held_word("use c++ now", ["c++"]) == "c++" and held_word("c++x", ["c++"]) is None
     assert clean("a<!-- m -->\n<details><summary>Why</summary>\nb</details>\n![s](https://x/y.png)") == \
         "a\n**Why**\nb\ns: <https://x/y.png>"
     print("ok")
