@@ -73,10 +73,13 @@ class ButtonView(discord.ui.View):
         button.callback = callback
         self.add_item(button)
 
+
+class SentView(ButtonView):
+    """The copy attached to messages. discord.py files a sent view under its message unless it's finished,
+    and a later send overwrites the key stop() uses, so unload left older messages on a stopped view.
+    Reporting finished keeps every press on the ButtonView added at load, which add_view needs unfinished."""
+
     def is_finished(self) -> bool:
-        # discord.py files a message's view under that message unless it's finished, and a later send
-        # overwrites the key stop() uses, so unload left older messages pointing at a stopped view.
-        # Reporting finished keeps every press on the copy added at load, which stop() takes away whole.
         return True
 
 
@@ -97,13 +100,13 @@ class ForumIssues(commands.Cog):
         # Threads seen by discovery's archive scan. Archived threads leave the cache, but the scan
         # returns every thread re-archived since the last poll, with its last_message_id.
         self.seen: Dict[int, discord.Thread] = {}
-        self.view = ButtonView("Resolved", "forumissues:resolve", discord.ButtonStyle.success, self.press_resolve)
-        # Offered instead of Resolved while a fix is still in review.
-        self.force_view = ButtonView("Close anyway", "forumissues:force", discord.ButtonStyle.danger,
-                                     lambda i: self.press_resolve(i, force=True))
-        self.broken_view = ButtonView("Still broken", "forumissues:broken", discord.ButtonStyle.secondary,
-                                      self.press_broken)
-        self.views = (self.view, self.force_view, self.broken_view)
+        specs = (("Resolved", "forumissues:resolve", discord.ButtonStyle.success, self.press_resolve),
+                 # Offered instead of Resolved while a fix is still in review.
+                 ("Close anyway", "forumissues:force", discord.ButtonStyle.danger,
+                  lambda i: self.press_resolve(i, force=True)),
+                 ("Still broken", "forumissues:broken", discord.ButtonStyle.secondary, self.press_broken))
+        self.views = tuple(ButtonView(*s) for s in specs)  # registered at load; they answer every press
+        self.view, self.force_view, self.broken_view = (SentView(*s) for s in specs)  # attached to messages
 
     async def cog_load(self) -> None:
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15))
@@ -446,6 +449,7 @@ class ForumIssues(commands.Cog):
             if not issue or int(issue.get("number") or 0) <= 0 or not valid_url(issue.get("html_url")):
                 raise GitHubError(0, "GitHub returned an invalid issue; reconcile before retrying")
             p["issue_number"], p["issue_url"] = issue["number"], issue["html_url"]
+            await self.baseline(p)  # tracking starts here, so a failed first refresh can't move it later
             await self.save(p)
         try:
             issue = await gh.issue(repo, p["issue_number"])
@@ -487,11 +491,12 @@ class ForumIssues(commands.Cog):
         # Listed agents count too: their comments on a linked PR come through in either relay mode.
         follow = forum.get("relay") == "all" or forum.get("agents") or p.get("pr")
         if (is_open and follow) or (fresh and forum.get("confirm")):
-            swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
+            state = (await self.config.repos()).get(repo) or {}
+            swept, since = state.get("cursor", 0), state.get("since", 0)
             if "swept" not in p:
                 # Saved before the timeline read, so a failed first refresh still replays what the sweep
                 # passes meanwhile, and a PR's history from before tracking started stays out.
-                p["swept"] = swept
+                await self.baseline(p)
                 await self.save(p)
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo, p["issue_number"])
             # Discord replies follow an open PR only while the issue is open too.
@@ -501,18 +506,21 @@ class ForumIssues(commands.Cog):
             backlog = []
             for n in sorted(set(prs) - set(p.get("prs", []))):
                 async for page in gh.pages(repo, f"/issues/{n}/comments"):
-                    backlog += [c for c in page if p["swept"] < c["id"] <= swept]
+                    # The time bound matters when the baseline cursor was 0: the sweep never saw older comments.
+                    backlog += [c for c in page if p["swept"] < c["id"] <= swept
+                                and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 60]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
-                p["prs"], p["pr"], p["swept"] = sorted(prs), pr, swept
+                p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, since
                 for c in sorted(backlog, key=lambda c: c["id"]):
                     self.from_github(slug, p, forum, c)
                 await self.save(p)
             else:
-                p["swept"] = swept  # no new PR, so nothing to replay; written with the post's next save
+                p["swept"], p["swept_since"] = swept, since  # nothing to replay; written with the next save
         elif p.get("pr") or "swept" in p:
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
             p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
+            p.pop("swept_since", None)
             await self.save(p)
         # Resolved buttons go grey while the issue is closed and come back if it reopens.
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
@@ -539,15 +547,16 @@ class ForumIssues(commands.Cog):
                 await self.notify(p, f"{ping}A fix for this was merged <t:{when}:R>: <{p['issue_url']}>\n"
                                      f"Try it, then press **Resolved** if it works for you. If it doesn't, {how} "
                                      "and say what's still wrong.", True, self.view)
-                # And once more after the notice, which can take a while.
+                # And once more right before the PATCH, since the notice can take a while. The comment comes
+                # after it so nothing else runs between the check and the reopen.
                 now = await gh.issue(repo, p["issue_number"])
                 if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                    await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
                     # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
                     p["waiting"] = {"since": time.time()}
                     await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
                                      "Closing it by hand skips that.\n\n"
                                      f"<!-- discord-confirm-wait:{closed_at} -->")
-                    await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
                     # Open again, so replies queued this cycle go to a still-open PR, not wait for the next refresh.
                     p["pr"] = max((n for n, o in prs.items() if o), default=0)
             p["notified_closures"].append(closed_at)
@@ -821,6 +830,11 @@ class ForumIssues(commands.Cog):
             await self.notify(p, offer["text"], True, self.view if offer["view"] == "resolve" else self.force_view)
             p["offers"].pop(0)
             await self.save(p)
+
+    async def baseline(self, p: dict) -> None:
+        """Where a post starts following its PRs: the repo's comment cursor, and its time for a cursor of 0."""
+        state = (await self.config.repos()).get(p["repo"]) or {}
+        p["swept"], p["swept_since"] = state.get("cursor", 0), state.get("since", time.time())
 
     async def relay(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         me = self.bot.user.id
