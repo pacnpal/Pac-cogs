@@ -745,7 +745,9 @@ class ForumIssues(commands.Cog):
         # Relayed text on the old issue's PRs stays findable for edits after the move.
         p["followed"] += [[p["repo"], x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
         p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0, issue_state=None)
-        p.pop("swept", None)
+        # The confirm wait and reopen notes belong to the old issue; left on, the timeout would close the original.
+        for k in ("swept", "waiting", "reopening", "reopen_note"):
+            p.pop(k, None)
         await self.save(p)
 
     async def react(self, p: dict, message_id: Union[int, str]) -> None:
