@@ -303,13 +303,14 @@ class GitHubApp:
             raise
         return False
 
-    async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[int]:
-        """The ID of the comment on any of these issues or PRs whose last line is marker."""
+    async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[dict]:
+        """The comment on any of these issues or PRs whose last line holds marker. A batch of Discord
+        messages relayed as one comment carries all of their markers there."""
         for n in numbers:
             async for page in self.pages(repo, f"/issues/{n}/comments"):
                 for c in page:
-                    if (c.get("body") or "").endswith(marker):
-                        return int(c["id"])
+                    if marker in (c.get("body") or "").rsplit("\n", 1)[-1]:
+                        return c
         return None
 
     async def _ensure_branch(self, repo: str) -> None:

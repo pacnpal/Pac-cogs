@@ -4,7 +4,7 @@ Turns posts in Discord forum channels into GitHub issues through a GitHub App.
 
 When someone opens a post in a watched forum, the cog creates an issue in that forum's repository with the post title, the opening message, its attachments, and a link back to Discord. It adds the forum's labels and replies in the post with the issue link. Replies in the post don't create issues.
 
-People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it. Everything else stays where it was written.
+People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it, as long as the commenter owns the repository or is a member or collaborator. Everything else stays where it was written.
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
@@ -22,11 +22,21 @@ The resolved notice carries a **Still broken** button. For 14 days after the clo
 
 ## Relaying every message
 
-`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue comes back to the post, except the App's own.
+`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue from the repository's owners, members and collaborators comes back to the post, except the App's own. Comments from anyone else on GitHub are only logged. On a public repository anybody can comment, and relaying them would let a stranger post links into your server with a ping to the poster.
 
-Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, only come back if they mention the App. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
+`[p]fi relay #forum poster` is the same, except only the poster's replies go to GitHub on their own. Anyone else in the post has to mention the bot, so ten people saying "same here" don't start ten agent runs.
+
+Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
 
 `[p]fi agent #forum "my-agent[bot]=Support"` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. The part after `=` is the name the account shows under in Discord. Run it with no accounts to clear the list.
+
+## Keeping spam and secrets out
+
+Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them.
+
+One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
+
+People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in messages and in text attachments up to 10 MB. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
 
 ## Keeping the agent's product name out of Discord
 
@@ -40,7 +50,7 @@ The agent says it's the project's support bot and says yes if someone asks wheth
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
-Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so a token someone pastes and deletes doesn't stay up on GitHub. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
+Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
 
 ## Pairing it with an AI agent
 
@@ -93,7 +103,9 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
 | `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14; 0 never) |
-| `[p]fi relay <forum> <mentions/all>` | Admin | Relay only mentions (default), or every message, including on a linked pull request |
+| `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
+| `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
+| `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |
 | `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
 | `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
@@ -132,4 +144,4 @@ If an uncertain create really made nothing, the post stays stuck and the log say
 
 ## Data
 
-The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
+The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. It also keeps the Discord IDs of ignored users. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.

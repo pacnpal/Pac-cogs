@@ -45,6 +45,26 @@ def clean(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+# Credentials people paste with tracebacks and configs. Order matters: specific prefixes first.
+SECRETS = [
+    ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b")),
+    ("Discord bot token", re.compile(r"\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}\b")),
+    ("AWS access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+]
+
+
+def redact(text: str) -> "tuple[str, list[str]]":
+    """text with credentials replaced by [redacted], and the kinds found."""
+    found = []
+    for kind, pattern in SECRETS:
+        text, n = pattern.subn("[redacted]", text)
+        if n:
+            found.append(kind)
+    return text, found
+
+
 def held_word(text: str, words: "list[str]") -> "str | None":
     """The first of words that text contains as a whole word, any case."""
     for w in words:
@@ -129,6 +149,11 @@ if __name__ == "__main__":
     assert clean("ok\n\n🤖 Generated with [x](y)\nCo-Authored-By: A <a@b>") == "ok"
     assert held_word("**claude[bot]** said", ["claude"]) == "claude" and held_word("claudette", ["claude"]) is None
     assert held_word("ran claude-code", ["claude"]) == "claude"
+    fake_bot = "M" + "T" * 25 + ".Gabcde." + "x" * 38
+    out, kinds = redact(f"token={fake_bot} gh=ghp_{'a' * 36} aws AKIA{'B' * 16} key sk-ant-{'c' * 30} ok")
+    assert out == "token=[redacted] gh=[redacted] aws [redacted] key [redacted] ok", out
+    assert kinds == ["GitHub token", "Discord bot token", "AWS access key", "API key"], kinds
+    assert redact("just a normal message.with.dots") == ("just a normal message.with.dots", [])
     assert clean("a<!-- m -->\n<details><summary>Why</summary>\nb</details>\n![s](https://x/y.png)") == \
         "a\n**Why**\nb\ns: <https://x/y.png>"
     print("ok")

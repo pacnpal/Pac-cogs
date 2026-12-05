@@ -16,8 +16,8 @@ from redbot.core.bot import Red
 
 from .github import (ATTACHMENT_BRANCH, MAX_ASSET_BYTES, MAX_ATTACHMENT_BYTES, GitHubApp, GitHubError, linked, load_key,
                      neutralize, parse_time, valid_url)
-from .text import (clean, code_safe, fit, held_word, md_text, mentions, quote, safe_filename, says_resolved,
-                   sounds_resolved, strip_mention)
+from .text import (clean, code_safe, fit, held_word, md_text, mentions, quote, redact, safe_filename,
+                   says_resolved, sounds_resolved, strip_mention)
 
 log = logging.getLogger("red.pac-cogs.forumissues")
 
@@ -37,6 +37,15 @@ NEEDED_PERMS = ("view_channel", "read_message_history", "send_messages_in_thread
 BROKEN_WINDOW = 14 * 86400
 # GitHub text with one of these words is held for moderators instead of reaching a post.
 HOLD_WORDS = ["claude", "anthropic"]
+# Relay modes that send replies to GitHub without a mention: everyone's, or only the poster's.
+AUTO = ("all", "poster")
+# GitHub accounts whose comments reach Discord. Anyone else on a public repo could phish the server.
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+# Attachments scanned for credentials before they are copied, besides any text/* type.
+TEXT_FILES = (".txt", ".log", ".py", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".md",
+              ".csv", ".xml", ".sh", ".js", ".ts")
+# Consecutive messages from one person merged into a GitHub comment, at most.
+BATCH = 10
 
 
 def issue_marker(p: dict) -> str:
@@ -90,8 +99,8 @@ class ForumIssues(commands.Cog):
         self.config = Config.get_conf(self, identifier=0x6F72756D49, force_registration=True)
         self.config.register_global(poll_interval=60, blocked_until=0.0, repos={})
         # forums: {channel_id: {repo, labels, since, scanned, confirm, close_after, relay, agents, mod_channel,
-        # hold_words}}; posts: {thread_id: post}
-        self.config.register_guild(forums={}, posts={})
+        # hold_words, cooldown, min_age, role}}; posts: {thread_id: post}; ignored: [user_id]
+        self.config.register_guild(forums={}, posts={}, ignored=[])
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
         self.lock = asyncio.Lock()
@@ -179,7 +188,7 @@ class ForumIssues(commands.Cog):
             return
         forum = await self.watched(message.channel)
         if forum is not None and (message.id == message.channel.id or not message.author.bot and (
-                me in message.mentions or forum.get("relay") == "all")):
+                me in message.mentions or forum.get("relay") in AUTO)):
             self.enqueue(message.channel.id)
 
     async def press_resolve(self, interaction: discord.Interaction, force: bool = False) -> None:
@@ -421,6 +430,17 @@ class ForumIssues(commands.Cog):
             except discord.NotFound:
                 raise Gone("the forum post's opening message was deleted") from None
             p["creator_id"] = str(m.author.id)
+            if "blocked" not in p:
+                p["blocked"] = await self.refusal(p, forum, m)
+                await self.save(p)
+            if p["blocked"] is not None:
+                if p["blocked"]:  # an ignored user's post is dropped without a word
+                    await self.notify(p, f"<@{m.author.id}> This post wasn't sent to GitHub: {p['blocked']}. "
+                                         "Ask a moderator if it should be.", True)
+                log.info("not sending forum post %s to GitHub: %s", p["thread_id"], p["blocked"] or "ignored user")
+                p["gave_up"] = True
+                await self.save(p)
+                return
             p["body"] = await self.opening_body(gh, p, m)
             p["loaded"] = True
             await self.save(p)
@@ -470,6 +490,8 @@ class ForumIssues(commands.Cog):
                     raise Pending(f"issue #{issue['number']} is missing labels {missing}; check the App's Issues write access")
             content = f"GitHub issue created: <{p['issue_url']}>\n" + (
                 "Replies in this post are added to the issue." if forum.get("relay") == "all" else
+                "Your replies in this post are added to the issue. Anyone else can mention "
+                f"{self.bot.user.mention} to add theirs." if forum.get("relay") == "poster" else
                 f"Mention {self.bot.user.mention} in this post to add your message to the issue.")
             if forum.get("confirm"):
                 content += "\nWhen it's fixed for you, press **Resolved** to close the issue."
@@ -484,7 +506,7 @@ class ForumIssues(commands.Cog):
             and closed_at not in p["notified_closures"]
         by_commit = False
         # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
-        if (is_open and (forum.get("relay") == "all" or p.get("pr"))) or (fresh and forum.get("confirm")):
+        if (is_open and (forum.get("relay") in AUTO or p.get("pr"))) or (fresh and forum.get("confirm")):
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo, p["issue_number"])
             # Discord replies follow an open PR only while the issue is open too.
             pr = max((n for n, o in prs.items() if o), default=0) if is_open else 0
@@ -519,7 +541,7 @@ class ForumIssues(commands.Cog):
             # A merged "fixes #N" closed it. Reopen and let the poster confirm; a close by hand stands.
             when = int(parse_time(closed_at).timestamp())
             ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
-            how = "reply here" if forum.get("relay") == "all" else f"mention {self.bot.user.mention} here"
+            how = "reply here" if forum.get("relay") in AUTO else f"mention {self.bot.user.mention} here"
             await self.notify(p, f"{ping}A fix for this was merged <t:{when}:R>: <{p['issue_url']}>\n"
                                  f"Try it, then press **Resolved** if it works for you. If it doesn't, {how} "
                                  "and say what's still wrong.", True, self.view)
@@ -558,10 +580,47 @@ class ForumIssues(commands.Cog):
         p["resolution"] = None
         await self.save(p)
 
+    async def refusal(self, p: dict, forum: dict, m: discord.Message) -> Optional[str]:
+        """Why a new post must not become an issue, or None. An empty string means don't say why."""
+        a = m.author
+        if str(a.id) in await self.config.guild_from_id(int(p["guild_id"])).ignored():
+            return ""
+        days = forum.get("min_age", 0)
+        if days and discord.utils.utcnow() - a.created_at < timedelta(days=days):
+            return f"Discord accounts newer than {days} days can't open issues here"
+        role = forum.get("role")
+        if role:
+            member = a if isinstance(a, discord.Member) else m.guild.get_member(a.id)
+            if member is None:
+                try:
+                    member = await m.guild.fetch_member(a.id)
+                except discord.NotFound:
+                    pass
+            if member is None or int(role) not in [r.id for r in member.roles]:
+                return f"only members with the <@&{role}> role can open issues here"
+        minutes = forum.get("cooldown", 0)
+        if minutes:
+            cutoff = discord.utils.snowflake_time(int(p["thread_id"])) - timedelta(minutes=minutes)
+            for q in (await self.config.guild_from_id(int(p["guild_id"])).posts()).values():
+                if (q.get("creator_id") == str(a.id) and q["thread_id"] != p["thread_id"] and q.get("attempted")
+                        and discord.utils.snowflake_time(int(q["thread_id"])) > cutoff):
+                    return f"you opened another issue less than {minutes} minutes before this one"
+        return None
+
+    def redacted(self, p: dict, m: discord.Message, kinds: List[str]) -> None:
+        """Tells the author what was left out of the GitHub copy, since it's still in their message."""
+        if kinds:
+            p["to_discord"].append(
+                f"<@{m.author.id}> That looked like it had a {' and a '.join(dict.fromkeys(kinds))} in it, so I left "
+                f"it out of the GitHub copy ({message_url(p, m.id)}). It's still visible here. If it's real, revoke "
+                "it and edit or delete your message.")
+
     async def opening_body(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         url = message_url(p, p["thread_id"])
-        files = await self.attachments(gh, p, url, m.attachments)
-        return (f"{quote(m.content)}{files}\n\n"
+        files, kinds = await self.attachments(gh, p, url, m.attachments)
+        text, found = redact(m.content)
+        self.redacted(p, m, found + kinds)
+        return (f"{quote(text)}{files}\n\n"
                 f"Posted by Discord user `{code_safe(m.author.name)}` (ID `{m.author.id}`).\n\n"
                 f"[Original Discord post]({url})\n\n{issue_marker(p)}")
 
@@ -622,24 +681,34 @@ class ForumIssues(commands.Cog):
         have = {label["name"].lower() for label in issue.get("labels", [])}
         return [label for label in labels if label.lower() not in have]
 
-    async def attachments(self, gh: GitHubApp, p: dict, url: str, files: List[discord.Attachment]) -> str:
+    async def attachments(self, gh: GitHubApp, p: dict, url: str,
+                          files: List[discord.Attachment]) -> Tuple[str, List[str]]:
         """Copies files into the repository: Discord's signed attachment URLs expire. Small images go
-        on the branch so they render inline; everything else is streamed into a release asset.
-        Each line ends with a hidden marker that says where the file is, for tools reading the issue."""
-        body = ""
+        on the branch so they render inline, and so do small text files, after credentials are taken
+        out of them; everything else is streamed into a release asset. Each line ends with a hidden
+        marker that says where the file is, for tools reading the issue. Also returns what was redacted.
+        ponytail: text files over MAX_ATTACHMENT_BYTES are copied unscanned."""
+        body, kinds = "", []
         for a in files:
             name = md_text(a.filename)
-            if (a.content_type or "").startswith("image/") and a.size <= MAX_ATTACHMENT_BYTES:
+            image = (a.content_type or "").startswith("image/")
+            text = (a.content_type or "").startswith("text/") or a.filename.lower().endswith(TEXT_FILES)
+            if (image or text) and a.size <= MAX_ATTACHMENT_BYTES:
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
-                link = await gh.upload(p["repo"], path, await a.read())
-                body += f"\n\nAttachment: ![{name}]({link}) <!-- discord-attachment:branch:{path} -->"
+                data = await a.read()
+                if text and not image:
+                    cleaned, found = redact(data.decode("utf-8", "replace"))
+                    if found:
+                        data, kinds = cleaned.encode(), kinds + found
+                link = await gh.upload(p["repo"], path, data)
+                body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
             elif a.size <= MAX_ASSET_BYTES:
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}"
                 link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
             else:
                 body += f"\n\nAttachment (too large to copy): [{name}]({url})"
-        return body
+        return body, kinds
 
     async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None) -> None:
         """Sends content once: a lost response or restart finds the earlier copy in the history.
@@ -666,36 +735,58 @@ class ForumIssues(commands.Cog):
     # ---- comment sync -----------------------------------------------------------------------
 
     async def scan(self, gh: GitHubApp, p: dict, forum: dict) -> None:
-        """Queues new thread messages that mention the bot for the issue, or the poster's close request."""
+        """Queues new thread messages for the issue, or the poster's close request. One person's
+        messages in a row go as one comment, so five short messages don't start five agent runs."""
         thread = self.bot.get_channel(int(p["thread_id"])) or self.seen.get(int(p["thread_id"]))
         last = getattr(thread, "last_message_id", None)
         if isinstance(thread, discord.Thread) and last and last > int(p["cursor"]):
             me = self.bot.user
+            ignored = await self.config.guild_from_id(int(p["guild_id"])).ignored()
+            batch: List[discord.Message] = []
+            seen = None
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
-                mentioned = me in m.mentions
+                seen = m
                 if p.get("waiting") and str(m.author.id) == p["creator_id"]:
                     p["waiting"] = None  # the poster is around, so no reminder or timeout close
-                if not m.author.bot and (mentioned or forum.get("relay") == "all"):
-                    poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel)
-                    if poster and says_resolved(m.content, me.id):
-                        if p.get("pr"):
-                            p.setdefault("offers", []).append({"view": "force", "text": (
-                                f"<@{m.author.id}> A fix for this is still in review: <{pr_url(p)}>\n"
-                                f"Close the issue anyway? ({message_url(p, m.id)})")})
-                        else:
-                            p["resolve"] = {"id": str(m.id), "url": message_url(p, m.id),
-                                            "name": m.author.name, "user": str(m.author.id)}
+                auto = forum.get("relay") == "all" or (forum.get("relay") == "poster" and str(m.author.id) == p["creator_id"])
+                if m.author.bot or str(m.author.id) in ignored or not (me in m.mentions or auto):
+                    if not batch:
+                        p["cursor"] = str(m.id)
+                    continue
+                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel)
+                if poster and says_resolved(m.content, me.id):
+                    await self.flush(gh, p, batch)
+                    if p.get("pr"):
+                        p.setdefault("offers", []).append({"view": "force", "text": (
+                            f"<@{m.author.id}> A fix for this is still in review: <{pr_url(p)}>\n"
+                            f"Close the issue anyway? ({message_url(p, m.id)})")})
                     else:
-                        p["to_github"].append(await self.relay(gh, p, m))
-                        p.setdefault("relayed", []).append(str(m.id))
-                        if poster and sounds_resolved(m.content):
-                            # Close enough to "resolved" that the poster may think it closed; ask instead of guessing.
-                            p.setdefault("offers", []).append({"view": "resolve", "text": (
-                                f"<@{m.author.id}> Sounds like it's working. Want me to close the issue? "
-                                f"Press **Resolved**. ({message_url(p, m.id)})")})
+                        p["resolve"] = {"id": str(m.id), "url": message_url(p, m.id),
+                                        "name": m.author.name, "user": str(m.author.id)}
                     p["cursor"] = str(m.id)
                     await self.save(p)
-                p["cursor"] = str(m.id)
+                    continue
+                if batch and (batch[-1].author.id != m.author.id or len(batch) >= BATCH):
+                    await self.flush(gh, p, batch)
+                batch.append(m)
+                if poster and sounds_resolved(m.content):
+                    # Close enough to "resolved" that the poster may think it closed; ask instead of guessing.
+                    p.setdefault("offers", []).append({"view": "resolve", "text": (
+                        f"<@{m.author.id}> Sounds like it's working. Want me to close the issue? "
+                        f"Press **Resolved**. ({message_url(p, m.id)})")})
+            await self.flush(gh, p, batch)
+            if seen is not None:
+                p["cursor"] = str(seen.id)
+            await self.save(p)
+
+    async def flush(self, gh: GitHubApp, p: dict, batch: List[discord.Message]) -> None:
+        """Queues batch as one comment and moves the cursor past it. The cursor only moves once
+        messages are queued, so a crash mid-batch relays them on the next scan."""
+        if batch:
+            p["to_github"].append(await self.relay(gh, p, batch))
+            p.setdefault("relayed", []).extend(str(m.id) for m in batch)
+            p["cursor"] = str(max(int(p["cursor"]), batch[-1].id))
+            batch.clear()
             await self.save(p)
 
     @staticmethod
@@ -763,7 +854,7 @@ class ForumIssues(commands.Cog):
         repo, n = p["repo"], p["issue_number"]
         thread = await self.post_thread(p)
         m = None
-        if not deleted and key != "title":
+        if not deleted and key == p["thread_id"]:
             try:
                 m = await thread.fetch_message(int(key))
             except discord.NotFound:
@@ -777,13 +868,26 @@ class ForumIssues(commands.Cog):
                          f"*The opening message was deleted on Discord.*\n\n{issue_marker(p)}")
             await gh.request(repo, "PATCH", f"/issues/{n}", {"body": neutralize(p["body"])})
         else:
-            cid = await gh.find_comment(repo, [n] + p.get("prs", []), f"<!-- discord-message:{key} -->")
-            if cid is None:
+            c = await gh.find_comment(repo, [n] + p.get("prs", []), f"<!-- discord-message:{key} -->")
+            if c is None:
                 return
-            if m is None:
-                await gh.request(repo, "DELETE", f"/issues/comments/{cid}")
+            # The comment may hold a batch: render it again from the messages still there.
+            msgs = []
+            for i in re.findall(r"discord-message:(\d+)", c["body"].rsplit("\n", 1)[-1]):
+                if i == key and deleted:
+                    continue
+                try:
+                    msgs.append(await thread.fetch_message(int(i)))
+                except discord.NotFound:
+                    deleted = True
+            if deleted:
+                # A new comment for the rest, so the deleted text isn't kept in the old one's history.
+                await gh.request(repo, "DELETE", f"/issues/comments/{c['id']}")
+                if msgs:
+                    p["to_github"].append(await self.relay(gh, p, msgs))
             else:
-                await gh.request(repo, "PATCH", f"/issues/comments/{cid}", {"body": neutralize(await self.relay(gh, p, m))})
+                await gh.request(repo, "PATCH", f"/issues/comments/{c['id']}",
+                                 {"body": neutralize(await self.relay(gh, p, msgs))})
 
     async def to_discord(self, p: dict, forum: dict) -> None:
         while p.get("to_mods"):
@@ -805,17 +909,26 @@ class ForumIssues(commands.Cog):
             p["offers"].pop(0)
             await self.save(p)
 
-    async def relay(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
+    async def relay(self, gh: GitHubApp, p: dict, msgs: List[discord.Message]) -> str:
+        """One comment for one person's messages, with credentials taken out. Its last line has a
+        marker per message, so an edit to any of them finds it."""
         me = self.bot.user.id
-        m.content = m.content.replace(f"<@{me}>", "").replace(f"<@!{me}>", "")
-        try:
-            del m._cs_clean_content  # discord.py caches clean_content; render it from the new content
-        except AttributeError:
-            pass
-        url = message_url(p, m.id)
-        files = await self.attachments(gh, p, url, m.attachments)
-        return (f"{quote(m.clean_content)}{files}\n\nDiscord user `{code_safe(m.author.name)}` "
-                f"(ID `{m.author.id}`) [wrote in the forum post]({url}).\n\n<!-- discord-message:{m.id} -->")
+        parts, kinds = [], []
+        for m in msgs:
+            m.content = m.content.replace(f"<@{me}>", "").replace(f"<@!{me}>", "")
+            try:
+                del m._cs_clean_content  # discord.py caches clean_content; render it from the new content
+            except AttributeError:
+                pass
+            files, found = await self.attachments(gh, p, message_url(p, m.id), m.attachments)
+            text, more = redact(m.clean_content)
+            kinds += more + found
+            parts.append(f"{quote(text)}{files}")
+        m = msgs[-1]
+        self.redacted(p, m, kinds)
+        return ("\n\n".join(parts) + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
+                f"[wrote in the forum post]({message_url(p, m.id)}).\n\n"
+                + "".join(f"<!-- discord-message:{x.id} -->" for x in msgs))
 
     async def sweep(self, gh: GitHubApp, guilds: Dict[int, dict]) -> None:
         """Queues issue comments that mention the App for their linked Discord posts."""
@@ -868,8 +981,9 @@ class ForumIssues(commands.Cog):
         # The App's own comments carry Discord text and must not echo back.
         if login.lower() == f"{slug}[bot]".lower():
             return False
-        every = forum.get("relay") == "all"
-        # On a linked pull request, bots (CI, review tools) only get through by mentioning the App.
+        every = forum.get("relay") in AUTO
+        # On a linked pull request, bots (CI, review tools) only get through by mentioning the App,
+        # and even then only from a repo member or collaborator (checked below).
         on_pr = number in p.get("prs", []) and number != p["issue_number"]
         if p["issue_number"] != number and not on_pr:
             return False
@@ -877,6 +991,9 @@ class ForumIssues(commands.Cog):
         names = agents(forum)
         agent = login.lower() in names
         if not (mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot"))):
+            return False
+        if not agent and c.get("author_association") not in TRUSTED:
+            log.info("left out %s's comment %s: not a member or collaborator of %s", login, c["html_url"], p["repo"])
             return False
         hint = ("\n-# Reply in this post to answer on GitHub." if every else
                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
@@ -969,6 +1086,8 @@ class ForumIssues(commands.Cog):
                                          "close_after": old.get("close_after", 14),
                                          "relay": old.get("relay", "mentions"), "agents": old.get("agents", {}),
                                          "mod_channel": old.get("mod_channel"), "hold_words": old.get("hold_words", HOLD_WORDS),
+                                         "cooldown": old.get("cooldown", 0), "min_age": old.get("min_age", 0),
+                                         "role": old.get("role"),
                                          "since": old.get("since", time.time()), "scanned": old.get("scanned", 0)}
             async with self.config.repos() as repos:
                 repos.setdefault(repo, {"cursor": 0, "since": time.time()})
@@ -995,7 +1114,11 @@ class ForumIssues(commands.Cog):
         if not forums:
             return await ctx.send("No forums are watched.")
         lines = [f"<#{cid}> → `{f['repo']}`" + (f" ({', '.join(f['labels'])})" if f["labels"] else "")
-                 + (", relays every reply" if f.get("relay") == "all" else "")
+                 + (", relays every reply" if f.get("relay") == "all" else
+                    ", relays the poster's replies" if f.get("relay") == "poster" else "")
+                 + (f", {f['cooldown']} minutes between a member's issues" if f.get("cooldown") else "")
+                 + (f", accounts at least {f['min_age']} days old" if f.get("min_age") else "")
+                 + (f", only <@&{f['role']}>" if f.get("role") else "")
                  + (f", poster confirms (closes after {f.get('close_after', 14)} quiet days)" if f.get("confirm") else "")
                  + (", agents " + ", ".join(f"{a} as {n}" if n else a for a, n in agents(f).items()) if f.get("agents") else "")
                  + (f", held comments go to <#{f['mod_channel']}>" if f.get("mod_channel") else "") for cid, f in forums.items()]
@@ -1029,22 +1152,26 @@ class ForumIssues(commands.Cog):
     @commands.guild_only()
     @commands.admin_or_permissions(manage_guild=True)
     async def fi_relay(self, ctx: commands.Context, forum: discord.ForumChannel, mode: str) -> None:
-        """Choose which messages cross between a post and its issue: `mentions` (default) or `all`.
+        """Choose which messages cross between a post and its issue: `mentions` (default), `poster` or `all`.
 
         `all`: every reply in the post goes to GitHub, and every comment on the issue comes back.
+        `poster`: like `all`, except only the poster's replies go without a mention.
+        Comments come back only from the repo's owners, members and collaborators, and from agents.
         Once a pull request that references the issue is open, replies go to the pull request and
         its comments come back too, except bots' unless they mention the App.
         """
         mode = mode.lower()
-        if mode not in ("mentions", "all"):
-            return await ctx.send("Mode must be `mentions` or `all`.")
+        if mode not in ("mentions", "poster", "all"):
+            return await ctx.send("Mode must be `mentions`, `poster` or `all`.")
         async with self.lock:
             async with self.config.guild(ctx.guild).forums() as forums:
                 if str(forum.id) not in forums:
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["relay"] = mode
-        await ctx.send(f"{forum.mention} now relays " + ("every reply and comment." if mode == "all" else
-                                                         "only messages that mention the bot or the App."))
+        await ctx.send(f"{forum.mention} now relays " + (
+            "every reply and comment." if mode == "all" else
+            "the poster's replies, other replies that mention the bot, and every comment." if mode == "poster" else
+            "only messages that mention the bot or the App."))
 
     @fi.command(name="agent")
     @commands.guild_only()
@@ -1105,6 +1232,39 @@ class ForumIssues(commands.Cog):
         await ctx.send(f"Comments for {forum.mention} saying {', '.join(f'`{w}`' for w in chosen)} are held back."
                        if chosen else f"Nothing is held back for {forum.mention}.",
                        allowed_mentions=discord.AllowedMentions.none())
+
+    @fi.command(name="limits")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_limits(self, ctx: commands.Context, forum: discord.ForumChannel, cooldown: commands.Range[int, 0, 10080],
+                        min_age: commands.Range[int, 0, 3650], role: Optional[discord.Role] = None) -> None:
+        """Limit who can turn posts into issues, since each issue can start an agent run.
+
+        `cooldown`: minutes a member waits between posts that become issues. `min_age`: days old a
+        Discord account must be. 0 turns either off. `role`: only members with it; leave out for anyone.
+        A post that doesn't pass stays in Discord, and the poster is told why.
+        """
+        async with self.lock:
+            async with self.config.guild(ctx.guild).forums() as forums:
+                if str(forum.id) not in forums:
+                    return await ctx.send("That forum is not watched.")
+                forums[str(forum.id)].update(cooldown=cooldown, min_age=min_age, role=str(role.id) if role else None)
+        await ctx.send(f"Limits for {forum.mention} saved.")
+
+    @fi.command(name="ignore")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_ignore(self, ctx: commands.Context, user: discord.User) -> None:
+        """Ignore someone's new posts and replies in every watched forum. Run it again to stop."""
+        async with self.lock:
+            async with self.config.guild(ctx.guild).ignored() as ignored:
+                if str(user.id) in ignored:
+                    ignored.remove(str(user.id))
+                    said = f"No longer ignoring {user.mention}."
+                else:
+                    ignored.append(str(user.id))
+                    said = f"Ignoring {user.mention}'s new posts and replies."
+        await ctx.send(said, allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="setup")
     async def fi_setup(self, ctx: commands.Context) -> None:
