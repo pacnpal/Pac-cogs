@@ -406,14 +406,28 @@ class ForumIssues(commands.Cog):
         fresh = issue.get("state") == "closed" and issue.get("state_reason") == "completed" and closed_at \
             and closed_at not in p["notified_closures"]
         by_commit = False
-        if (is_open and forum.get("relay") == "all") or (fresh and forum.get("confirm")):
+        # Kept up while a PR target is set too, so switching relay to mentions can't strand replies on a closed PR.
+        if (is_open and (forum.get("relay") == "all" or p.get("pr"))) or (fresh and forum.get("confirm")):
             prs, by_commit = linked(await gh.timeline(repo, p["issue_number"]), repo)
-            pr = max((n for n, o in prs.items() if o), default=0)
-            if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
-                p["prs"], p["pr"] = sorted(prs), pr
+            # Discord replies follow an open PR only while the issue is open too.
+            pr = max((n for n, o in prs.items() if o), default=0) if is_open else 0
+            # The sweep skipped comments on a PR linked since the last refresh; its cursor has moved past
+            # them, so replay that window. All fetched before anything changes, so a failure retries whole.
+            swept = ((await self.config.repos()).get(repo) or {}).get("cursor", 0)
+            backlog = []
+            if "swept" in p:
+                for n in sorted(set(prs) - set(p.get("prs", []))):
+                    async for page in gh.pages(repo, f"/issues/{n}/comments"):
+                        backlog += [c for c in page if p["swept"] < c["id"] <= swept]
+            if (sorted(prs), pr, swept) != (p.get("prs", []), p.get("pr", 0), p.get("swept")):
+                p["prs"], p["pr"], p["swept"] = sorted(prs), pr, swept
+                slug = await gh.app_slug()
+                for c in sorted(backlog, key=lambda c: c["id"]):
+                    self.from_github(slug, p, forum, c)
                 await self.save(p)
-        elif not is_open and p.get("pr"):
+        elif p.get("pr") or "swept" in p:
             p["pr"] = 0  # Discord replies go back to the closed issue, not a PR found while it was open
+            p.pop("swept", None)  # not following links now, so a later refresh replays nothing stale
             await self.save(p)
         if not fresh:
             return
@@ -428,7 +442,11 @@ class ForumIssues(commands.Cog):
             await gh.comment(repo, p["issue_number"], "Reopened until the Discord poster confirms the fix. "
                              "Closing it by hand skips that.\n\n"
                              f"<!-- discord-confirm-wait:{closed_at} -->")
-            await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
+            # ponytail: GitHub has no conditional reopen. Checking again right before the PATCH means a
+            # maintainer reopening or reclosing while the notices went out is left alone.
+            now = await gh.issue(repo, p["issue_number"])
+            if now.get("state") == "closed" and now.get("closed_at") == closed_at:
+                await gh.request(repo, "PATCH", f"/issues/{p['issue_number']}", {"state": "open"})
             p["notified_closures"].append(closed_at)
             await self.save(p)
             return
@@ -588,28 +606,35 @@ class ForumIssues(commands.Cog):
             created = parse_time(c["created_at"])
             if c["id"] <= state["cursor"] or created < since:
                 continue  # already checked, or an older comment edited since
-            number = int(c["issue_url"].rsplit("/", 1)[1])
-            login = c["user"]["login"]
-            body = c.get("body") or ""
-            # The App's own comments carry Discord text and must not echo back.
-            if login.lower() != f"{slug}[bot]".lower():
-                for p, forum in posts:
-                    every = forum.get("relay") == "all"
-                    # On a linked pull request, bots (CI, review tools) only get through by mentioning the App.
-                    on_pr = number in p.get("prs", []) and number != p["issue_number"]
-                    if p["issue_number"] != number and not on_pr:
-                        continue
-                    # Listed agents always come through, so an AI agent's replies reach the poster on a PR too.
-                    agent = login.lower() in forum.get("agents", [])
-                    if mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot")):
-                        hint = ("\n-# Reply in this post to answer on GitHub." if every else
-                                f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
-                        ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
-                        content = f"{ping}**{login}** commented on GitHub: <{c['html_url']}>\n{quote(strip_mention(slug, body))}"
-                        p["to_discord"].append(fit(content, hint))
-                        await self.save(p)
+            for p, forum in posts:
+                if self.from_github(slug, p, forum, c):
+                    await self.save(p)
             state["cursor"], state["since"] = c["id"], created.timestamp()
         await self.config.repos.set_raw(repo, value=state)
+
+    def from_github(self, slug: str, p: dict, forum: dict, c: dict) -> bool:
+        """Queues comment c for p's post if it belongs there; True when it did."""
+        number = int(c["issue_url"].rsplit("/", 1)[1])
+        login = c["user"]["login"]
+        body = c.get("body") or ""
+        # The App's own comments carry Discord text and must not echo back.
+        if login.lower() == f"{slug}[bot]".lower():
+            return False
+        every = forum.get("relay") == "all"
+        # On a linked pull request, bots (CI, review tools) only get through by mentioning the App.
+        on_pr = number in p.get("prs", []) and number != p["issue_number"]
+        if p["issue_number"] != number and not on_pr:
+            return False
+        # Listed agents always come through, so an AI agent's replies reach the poster on a PR too.
+        agent = login.lower() in forum.get("agents", [])
+        if not (mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot"))):
+            return False
+        hint = ("\n-# Reply in this post to answer on GitHub." if every else
+                f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
+        ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
+        content = f"{ping}**{login}** commented on GitHub: <{c['html_url']}>\n{quote(strip_mention(slug, body))}"
+        p["to_discord"].append(fit(content, hint))
+        return True
 
     # ---- commands -----------------------------------------------------------------------------
 
