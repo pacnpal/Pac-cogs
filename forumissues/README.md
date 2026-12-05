@@ -53,7 +53,7 @@ Each new issue can start an agent run, so a spammer opening 50 posts costs 50 ru
 
 One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
 
-People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in messages and in text attachments up to 10 MB. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
+People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in post titles, messages and text attachments. A text attachment over 10 MB is too big to scan, so it's linked back to Discord instead of copied. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
 
 ## Keeping the agent's product name out of Discord
 
