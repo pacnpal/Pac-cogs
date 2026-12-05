@@ -737,17 +737,18 @@ class ForumIssues(commands.Cog):
         """Shows the report's status as a forum tag, swapping out the post's other status tag.
         Only tags the forum has are used, and the poster's own tags are kept up to Discord's limit of 5."""
         want = status(p)
-        if p.get("tag") == want:
-            return
-        thread = await self.post_thread(p)
-        forum = thread.parent
+        forum = self.bot.get_channel(int(p["forum_id"]))
         if not isinstance(forum, discord.ForumChannel):
             return
         named = {squash(t.name): t for t in forum.available_tags}
-
+        new = status_tag(want, named)
+        # Keyed on the tag too, so a status tag the forum gains later still reaches posts already there.
+        done = f"{want}:{new.id if new else ''}"
+        if p.get("tag") == done:
+            return
+        thread = await self.post_thread(p)
         ours = {status_tag(k, named) for k in STATUS_TAGS} - {None}
         tags = [t for t in thread.applied_tags if t not in ours]
-        new = status_tag(want, named)
         if new:
             tags = tags[:4] + [new]
         if set(tags) != set(thread.applied_tags):
@@ -756,7 +757,7 @@ class ForumIssues(commands.Cog):
                 await thread.edit(archived=True)
             else:
                 await thread.edit(applied_tags=tags)
-        p["tag"] = want
+        p["tag"] = done
         await self.save(p)
 
     async def refusal(self, p: dict, forum: dict, m: discord.Message) -> Optional[str]:

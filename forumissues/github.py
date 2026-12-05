@@ -497,7 +497,9 @@ class GitHubApp:
 
     async def comments_since(self, repo: str, since: datetime) -> List[dict]:
         out: List[dict] = []
-        async for page in self.pages(repo, "/issues/comments", {"sort": "created", "direction": "asc", "since": iso(since)}):
+        # Cached: since only moves when a comment arrives, so a quiet repo's quick polls get free 304s.
+        async for page in self.pages(repo, "/issues/comments", {"sort": "created", "direction": "asc", "since": iso(since)},
+                                     cache=True):
             out.extend(page)
         return out
 
