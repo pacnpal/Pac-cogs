@@ -110,8 +110,8 @@ class GitHubApp:
         self._branch_ready: Set[str] = set()
         self._releases: Dict[str, dict] = {}
         # GitHub's clock minus ours, from the last response's Date header. Date is stamped before the response
-        # leaves, so this runs a little behind GitHub, never ahead.
-        self.skew = 0.0
+        # leaves, so this runs a little behind GitHub, never ahead. None until the first response.
+        self.skew: Optional[float] = None
 
     def _jwt(self) -> str:
         now = int(time.time())
