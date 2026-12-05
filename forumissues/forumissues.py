@@ -95,6 +95,12 @@ def status_tag(key: str, named: dict) -> Any:
     return named.get(key) or named.get(squash(STATUS_TAGS[key]))
 
 
+def issue_state(issue: dict) -> list:
+    """What status() needs from a GitHub issue, as saved in p["issue_state"]."""
+    return [issue.get("state"), issue.get("state_reason"),
+            any(squash(lb["name"]) in NEEDS_INFO for lb in issue.get("labels", []))]
+
+
 def status(p: dict) -> str:
     """Where p's report stands, as a STATUS_TAGS key."""
     state, reason, needs_info = p.get("issue_state") or ("open", None, False)
@@ -577,8 +583,7 @@ class ForumIssues(commands.Cog):
         if (moved.lower(), issue["number"]) != (repo.lower(), p["issue_number"]):
             await self.relocate(gh, p, forum, moved, issue)
             repo = moved
-        p["issue_state"] = [issue.get("state"), issue.get("state_reason"),
-                            any(squash(lb["name"]) in NEEDS_INFO for lb in issue.get("labels", []))]
+        p["issue_state"] = issue_state(issue)
         if not p["announced"]:
             # GitHub silently drops labels the caller cannot apply; the mapping is saved first, so
             # repairing labels can never produce a second issue. Add only what is missing.
@@ -751,7 +756,8 @@ class ForumIssues(commands.Cog):
         p.setdefault("followed", []).append([p["repo"], p["issue_number"]])
         # Relayed text on the old issue's PRs stays findable for edits after the move.
         p["followed"] += [[p["repo"], x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
-        p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0, issue_state=None)
+        p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0,
+                 issue_state=issue_state(target))  # the original's, so this pass tags it right
         # The confirm wait and reopen notes belong to the old issue; left on, the timeout would close the original.
         for k in ("swept", "waiting", "reopening", "reopen_note"):
             p.pop(k, None)
