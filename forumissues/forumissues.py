@@ -1230,8 +1230,10 @@ class ForumIssues(commands.Cog):
 
         Now and not the repo's time: with a cursor of 0 that is when the repo was added, and a PR's comments
         from before the post would replay. GitHub's clock, since it's compared with comments' created_at."""
+        if gh.skew is None:
+            await gh.token(p["repo"])  # a fresh client has no offset yet: any response sets it, or this raises
         state = (await self.config.repos()).get(p["repo"]) or {}
-        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time() + gh.skew
+        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time() + (gh.skew or 0.0)
 
     async def relay(self, gh: GitHubApp, p: dict, msgs: List[discord.Message]) -> str:
         """One comment for one person's messages, with credentials taken out. Its last line has a

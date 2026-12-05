@@ -135,8 +135,8 @@ class GitHubApp:
         self._etags: Dict[str, Tuple[str, Any, int]] = {}
         self._cache_bytes = 0
         # GitHub's clock minus ours, from the last response's Date header. Date is stamped before the response
-        # leaves, so this runs a little behind GitHub, never ahead.
-        self.skew = 0.0
+        # leaves, so this runs a little behind GitHub, never ahead. None until the first response.
+        self.skew: Optional[float] = None
 
     def _jwt(self) -> str:
         now = int(time.time())
