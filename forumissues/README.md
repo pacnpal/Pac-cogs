@@ -14,7 +14,7 @@ When the issue is closed as completed, the cog tells the poster in the post. If 
 
 When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. If a pull request that fixes the issue is still open, pressing **Resolved** asks first, with a **Close anyway** button.
 
-If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post. The Resolved buttons go grey while the issue is closed and come back if it reopens.
+If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post. The Resolved buttons are taken off while the issue is closed and come back if it reopens.
 
 If the poster doesn't write anything in the post after a merge, they get a reminder halfway through the wait and the issue closes as completed at the end, with a comment saying why. The wait is 14 days by default; `[p]fi confirm #forum true 30` changes it and `0` waits forever.
 
