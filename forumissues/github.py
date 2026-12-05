@@ -409,27 +409,25 @@ class GitHubApp:
                 found = await self.request(repo, "POST", "/releases", {
                     "tag_name": tag, "target_commitish": ATTACHMENT_BRANCH, "name": "Discord attachments",
                     "body": RELEASE_BODY, "make_latest": "false"})
-                assets: Dict[str, str] = {}
-                starters: Dict[str, int] = {}
+                assets: Dict[str, Tuple[str, int, int]] = {}
             else:
                 if (found.get("body") or "").replace("\r\n", "\n") != RELEASE_BODY:
                     raise GitHubError(0, f"{repo} has a release tagged {tag} that this cog didn't make; rename it")
-                assets, starters = {}, {}
+                assets = {}
                 async for page in self.pages(repo, f"/releases/{found['id']}/assets"):
                     for a in page:
-                        # A failed upload can leave an empty asset in state "starter"; it's no copy.
-                        if a.get("state", "uploaded") == "uploaded":
-                            assets[a["name"]] = a["browser_download_url"]
-                        else:
-                            starters[a["name"]] = a["id"]
-            count = len(assets) + len(starters)
+                        # A failed upload can leave an empty asset in state "starter"; it's no copy, so its
+                        # size is kept as -1 and upload_asset replaces it.
+                        done = a.get("state", "uploaded") == "uploaded"
+                        assets[a["name"]] = (a.get("browser_download_url"), a.get("size", 0) if done else -1, a["id"])
+            count = len(assets)
             if count < MAX_RELEASE_ASSETS or refresh:
                 upload = (found.get("upload_url") or "").split("{", 1)[0]
                 # The upload carries the repo token, so it only goes to this GitHub's own hosts.
                 api = urlsplit(self.base).hostname or ""
                 if not valid_url(upload) or urlsplit(upload).hostname not in (api, api.replace("api.", "uploads.", 1)):
                     raise GitHubError(0, "GitHub returned an unexpected release upload URL")
-                rel = {"index": i, "tag": tag, "upload": upload, "assets": assets, "starters": starters, "count": count}
+                rel = {"index": i, "tag": tag, "upload": upload, "assets": assets, "count": count}
                 self._releases[repo] = rel
                 return rel
             i += 1
@@ -439,11 +437,12 @@ class GitHubApp:
         in memory. Returns the asset's link and its release tag. A retry finds the earlier upload by name.
         ponytail: a retry that lands after a rollover can upload once more into the new release."""
         rel = await self._release(repo)
-        if name in rel["assets"]:
-            return rel["assets"][name], rel["tag"]
-        stale = rel["starters"].pop(name, None)
-        if stale:  # GitHub wants a failed upload's empty asset gone before the name is used again
+        link, got, stale = rel["assets"].get(name, (None, None, None))
+        if got == size:
+            return link, rel["tag"]
+        if stale:  # a failed or short upload; GitHub wants it gone before the name is used again
             await self.request(repo, "DELETE", f"/releases/assets/{stale}")
+            del rel["assets"][name]
             rel["count"] -= 1
         token = await self.token(repo)
         try:
@@ -459,13 +458,14 @@ class GitHubApp:
             if e.status != 422:  # 422: the name is taken, most likely by an upload whose response was lost
                 raise
             rel = await self._release(repo, refresh=True)
-            if name not in rel["assets"]:
-                raise  # a half-done upload under the name is in rel["starters"] now; the retry clears it
-            return rel["assets"][name], rel["tag"]
+            link, got, _ = rel["assets"].get(name, (None, None, None))
+            if got != size:
+                raise  # whatever holds the name is in rel["assets"] now; the retry replaces it
+            return link, rel["tag"]
         link = (asset or {}).get("browser_download_url")
         if not valid_url(link):
             raise GitHubError(0, "GitHub returned an invalid asset URL")
-        rel["assets"][name] = link
+        rel["assets"][name] = (link, size, asset.get("id"))
         rel["count"] += 1
         return link, rel["tag"]
 
