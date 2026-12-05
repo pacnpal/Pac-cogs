@@ -813,7 +813,10 @@ class ForumIssues(commands.Cog):
         while p.get("to_mods"):
             channel = self.bot.get_channel(int(forum.get("mod_channel") or 0))
             if isinstance(channel, discord.abc.Messageable):
-                await channel.send(p["to_mods"][0], suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
+                try:
+                    await channel.send(p["to_mods"][0], suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:  # dropped, so a mod channel the bot can't post in never stalls the post
+                    log.exception("could not send a held GitHub comment for forum post %s", p["thread_id"])
             else:
                 log.warning("held a GitHub comment for forum post %s; set a mod channel with fi modchannel to see "
                             "held comments", p["thread_id"])
@@ -874,9 +877,10 @@ class ForumIssues(commands.Cog):
         await self.config.repos.set_raw(repo, value=state)
 
     @staticmethod
-    def deliver(p: dict, forum: dict, content: str, source: str) -> None:
-        """Queues content for the post, or for the moderators when it has a held word in it."""
-        word = held_word(content, forum.get("hold_words", HOLD_WORDS))
+    def deliver(p: dict, forum: dict, content: str, source: str, said: Optional[str] = None) -> None:
+        """Queues content for the post, or for the moderators when what was said (default: content) has a
+        held word in it. Callers pass said so links and repo names in the header don't count."""
+        word = held_word(content if said is None else said, forum.get("hold_words", HOLD_WORDS))
         if word is None:
             p["to_discord"].append(content)
             return
@@ -906,9 +910,9 @@ class ForumIssues(commands.Cog):
                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
         who = f"<@{p['creator_id']}> " if p["creator_id"] and ping else ""
         # An agent shows under its display name, so its product name never reaches the post.
-        content = (f"{who}**{md_text(names.get(login.lower()) or login)}** commented on GitHub: <{c['html_url']}>\n"
-                   f"{quote(clean(strip_mention(slug, body)))}")
-        self.deliver(p, forum, fit(content, hint), c["html_url"])
+        name, said = names.get(login.lower()) or login, clean(strip_mention(slug, body))
+        content = f"{who}**{md_text(name)}** commented on GitHub: <{c['html_url']}>\n{quote(said)}"
+        self.deliver(p, forum, fit(content, hint), c["html_url"], f"{name}\n{said}")
         return True
 
     # ---- commands -----------------------------------------------------------------------------
