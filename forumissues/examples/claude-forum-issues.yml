@@ -118,7 +118,7 @@ jobs:
           if [ -n "$BRANCH" ] && [ "$IS_PR" != true ]; then
             merged=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY%%/*}:$BRANCH&state=closed" \
               --jq 'map(select(.merged_at != null)) | length')
-            [ "$merged" = 0 ] || BRANCH="claude/issue-$NUMBER-$GITHUB_RUN_ID"
+            [ "$merged" = 0 ] || BRANCH="$(sed -E 's#^(.*/issue-[0-9]+)-[0-9]+$#\1#' <<<"$BRANCH")-$GITHUB_RUN_ID"
           elif [ -n "$BRANCH" ]; then
             # A pull request that merged or closed while this waited gets a reply and no push.
             state=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .state)
