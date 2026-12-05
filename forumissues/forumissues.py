@@ -1703,7 +1703,7 @@ class ForumIssues(commands.Cog):
                           and q.get("issue_number") == p["issue_number"]), None)
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
-            await self.baseline(p)  # a linked PR's comments from before now stay out
+            await self.baseline(gh, p)  # a linked PR's comments from before now stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
         await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>.")
