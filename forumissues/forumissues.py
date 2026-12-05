@@ -442,6 +442,8 @@ class ForumIssues(commands.Cog):
                 await self.save(p)
                 return
             p["body"] = await self.opening_body(gh, p, m)
+            p["title"], found = redact(p["title"])
+            self.redacted(p, m.author.id, m.id, found)
             p["loaded"] = True
             await self.save(p)
         if not p["issue_number"]:
@@ -621,19 +623,23 @@ class ForumIssues(commands.Cog):
                     return f"you opened another issue less than {minutes} minutes before this one"
         return None
 
-    def redacted(self, p: dict, m: discord.Message, kinds: List[str]) -> None:
-        """Tells the author what was left out of the GitHub copy, since it's still in their message."""
-        if kinds:
+    def redacted(self, p: dict, author: Any, mid: Any, kinds: List[str]) -> None:
+        """Tells the author what was left out of the GitHub copy, since it's still in their message.
+        Once per kind per message: edits and batch re-renders redact again but don't repeat the notice."""
+        told = p.setdefault("warned", {}).setdefault(str(mid), [])
+        new = [k for k in dict.fromkeys(kinds) if k not in told]
+        if new:
+            told += new
             p["to_discord"].append(
-                f"<@{m.author.id}> That looked like it had a {' and a '.join(dict.fromkeys(kinds))} in it, so I left "
-                f"it out of the GitHub copy ({message_url(p, m.id)}). It's still visible here. If it's real, revoke "
+                f"<@{author}> That looked like it had a {' and a '.join(new)} in it, so I left "
+                f"it out of the GitHub copy ({message_url(p, mid)}). It's still visible here. If it's real, revoke "
                 "it and edit or delete your message.")
 
     async def opening_body(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         url = message_url(p, p["thread_id"])
         files, kinds = await self.attachments(gh, p, url, m.attachments)
         text, found = redact(m.content)
-        self.redacted(p, m, found + kinds)
+        self.redacted(p, m.author.id, m.id, found + kinds)
         return (f"{quote(text)}{files}\n\n"
                 f"Posted by Discord user `{code_safe(m.author.name)}` (ID `{m.author.id}`).\n\n"
                 f"[Original Discord post]({url})\n\n{issue_marker(p)}")
@@ -705,7 +711,7 @@ class ForumIssues(commands.Cog):
         on the branch so they render inline, and so do small text files, after credentials are taken
         out of them; everything else is streamed into a release asset. Each line ends with a hidden
         marker that says where the file is, for tools reading the issue. Also returns what was redacted.
-        ponytail: text files over MAX_ATTACHMENT_BYTES are copied unscanned."""
+        Text files too big to scan are linked to Discord, never copied unscanned."""
         body, kinds = "", []
         for a in files:
             name = md_text(a.filename)
@@ -720,7 +726,7 @@ class ForumIssues(commands.Cog):
                         data, kinds = cleaned.encode(), kinds + found
                 link = await gh.upload(p["repo"], path, data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
-            elif a.size <= MAX_ASSET_BYTES:
+            elif a.size <= MAX_ASSET_BYTES and (image or not text):
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}"
                 link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
@@ -882,8 +888,9 @@ class ForumIssues(commands.Cog):
             except discord.NotFound:
                 deleted = True
         if key == "title":
-            p["title"] = thread.name
-            await gh.request(repo, "PATCH", f"/issues/{n}", {"title": neutralize(thread.name)})
+            p["title"], found = redact(thread.name)
+            self.redacted(p, p["creator_id"], p["thread_id"], found)
+            await gh.request(repo, "PATCH", f"/issues/{n}", {"title": neutralize(p["title"])})
         elif key == p["thread_id"]:
             # ponytail: GitHub keeps the issue body's edit history; only a repo admin can purge it.
             p["body"] = (await self.opening_body(gh, p, m) if m else
@@ -952,7 +959,7 @@ class ForumIssues(commands.Cog):
             kinds += more + found
             parts.append(f"{quote(text)}{files}")
         m = msgs[-1]
-        self.redacted(p, m, kinds)
+        self.redacted(p, m.author.id, m.id, kinds)
         return ("\n\n".join(parts) + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
                 f"[wrote in the forum post]({message_url(p, m.id)}).\n\n"
                 + "".join(f"<!-- discord-message:{x.id} -->" for x in msgs))
