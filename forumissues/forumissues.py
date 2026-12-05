@@ -886,9 +886,9 @@ class ForumIssues(commands.Cog):
 
     async def to_github(self, gh: GitHubApp, p: dict, forum: dict) -> None:
         while p["to_github"]:
-            # Once a pull request for the issue is open, the conversation moves there, in all mode only.
+            # Once a pull request for the issue is open, the conversation moves there, in all and poster mode.
             # Agents and confirm read the timeline in mentions mode too, but a mentioned reply stays on the issue.
-            n = (p.get("pr") if forum.get("relay") == "all" else 0) or p["issue_number"]
+            n = (p.get("pr") if forum.get("relay") in AUTO else 0) or p["issue_number"]
             await gh.comment(p["repo"], n, p["to_github"][0])
             if n not in p.setdefault("sent_to", []):
                 p["sent_to"].append(n)  # edits find the comment here even once the PR is unlinked
