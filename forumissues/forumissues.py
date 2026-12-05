@@ -380,7 +380,11 @@ class ForumIssues(commands.Cog):
                     if forum is None or p.get("gave_up"):
                         continue  # a removed forum is no longer monitored
                     if p.pop("retired", None):
-                        if discover:
+                        # A message the bot missed (it was down, or the event queue was full) unarchives the
+                        # post, which puts it back in the cache with a newer last message than the cursor.
+                        t = self.bot.get_channel(int(p["thread_id"]))
+                        missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
+                        if discover and not missed:
                             p["retired"] = True
                             continue
                         await self.save(p)  # someone wrote in or edited the post: back to polling
