@@ -844,7 +844,8 @@ class ForumIssues(commands.Cog):
                         continue
                     c, done = {}, True
                 if (c.get("reactions") or {}).get("eyes"):
-                    await self.react(p, w["message"])
+                    for m in w["messages"]:  # a batched comment carries every reply in it
+                        await self.react(p, m)
                     done = True
             if done:
                 watch.remove(w)
@@ -1172,7 +1173,7 @@ class ForumIssues(commands.Cog):
                 p["sent_to"].append(n)  # edits find the comment here even once the PR is unlinked
             ids = re.findall(r"discord-message:(\d+)", body.rsplit("\n", 1)[-1])
             if cid and ids:
-                p.setdefault("watch", []).append({"repo": p["repo"], "comment": cid, "message": ids[-1], "at": time.time()})
+                p.setdefault("watch", []).append({"repo": p["repo"], "comment": cid, "messages": ids, "at": time.time()})
             p["to_github"].pop(0)
             await self.save(p)
         for key, deleted in list(p.get("edits", {}).items()):
