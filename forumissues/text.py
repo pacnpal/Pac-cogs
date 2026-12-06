@@ -6,7 +6,8 @@ DISCORD_LIMIT = 2000
 
 
 def quote(text: str) -> str:
-    return "> " + text.replace("\r\n", "\n").strip().replace("\n", "\n> ")
+    # A lone \r ends a line on GitHub too, and would start one outside the quote.
+    return "> " + text.replace("\r\n", "\n").replace("\r", "\n").strip().replace("\n", "\n> ")
 
 
 def utf16_len(text: str) -> int:

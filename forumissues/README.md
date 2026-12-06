@@ -4,13 +4,13 @@ Turns posts in Discord forum channels into GitHub issues through a GitHub App.
 
 When someone opens a post in a watched forum, the cog creates an issue in that forum's repository with the post title, the opening message, its attachments, and a link back to Discord. It adds the forum's labels and replies in the post with the issue link. Replies in the post don't create issues.
 
-People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it, as long as the commenter owns the repository or is a member or collaborator. Everything else stays where it was written.
+People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post as a reply to the Discord message it answers, which pings whoever wrote that message, as long as the commenter owns the repository or is a member or collaborator. Everything else stays where it was written.
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned sends nothing. Closing as a duplicate moves the post over to the original issue, as described under [Showing where each report stands](#showing-where-each-report-stands). Reopening and completing again sends one more notice.
 
 ## Letting the poster decide when it's fixed
 
-`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. In a forum set to relay `poster` or `all`, a plain `resolved` from the poster works too. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
+`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. In a forum set to relay `poster` or `all`, a plain `resolved` from the poster works too. A moderator with Manage Threads in the post can do the same, and so can anyone on the trust list (`[p]fi trust @user`). Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
 
 When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. If a pull request that fixes the issue is still open, pressing **Resolved** asks first, with a **Close anyway** button.
 
@@ -43,6 +43,8 @@ When an issue is closed as a duplicate, the post switches to the original issue 
 
 `[p]fi relay #forum poster` is the same, except only the poster's replies go to GitHub on their own. Anyone else in the post has to mention the bot, so ten people saying "same here" don't start ten agent runs.
 
+A comment that comes back is a Discord reply. It answers the message named by `<!-- discord-reply:MESSAGE_ID -->` in the comment, if that message was relayed. Otherwise it answers the last Discord message relayed before the comment, or the opening post when nothing was relayed yet. The reply pings that message's author, so the poster only gets pinged when the comment answers them. A comment that contains `<!-- discord-ping-poster -->` pings the poster as well, for things like "the fix is out, can you check?". The bot pings the poster on its own for the halfway reminder before a timeout close and for the fix-merged and resolved notices.
+
 A comment that contains `<!-- discord-skip -->` never comes back to the post, in any relay mode and from anyone, listed agents included. It's hidden on GitHub. Use it for comments meant only for maintainers, like a long diagnosis an agent posts before it asks the poster anything.
 
 In both modes, once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
@@ -52,6 +54,8 @@ In both modes, once a pull request in the same repository says it fixes the issu
 ## Keeping spam and secrets out
 
 Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi retry <post>` sends it anyway. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them. `fi retry` won't send an ignored user's post until you do.
+
+`[p]fi trust @user` goes the other way, for maintainers and helpers on Discord. They can press **Resolved** and **Still broken** like the poster, and their posts and replies reach GitHub with ``(ID `…`, trusted <!-- discord-trusted -->)`` on the line naming them. An agent can treat what they say as coming from the maintainers. Every line of Discord text on GitHub is quoted with `>`, and file names can't hold `<`, so the mark only counts on a line that doesn't start with `>` in something `APP-SLUG[bot]` wrote. Run it again to stop trusting them.
 
 One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
 
@@ -137,6 +141,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
 | `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
 | `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |
+| `[p]fi trust <user>` | Admin | Let someone resolve and reopen posts, and mark their text on GitHub as trusted. Run again to undo |
 | `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
 | `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
@@ -154,7 +159,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 
 Only posts created after a forum is added are picked up, with a five minute allowance for clock skew. Posts made while the bot was offline are found on the next poll, including ones that were archived in the meantime.
 
-Attachments are copied into the repository, because Discord's attachment links expire. Images and text files up to 10 MiB go on an orphan `discord-attachments` branch, so they show in the browser. Other files up to 10 MiB go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. Anything over 10 MiB isn't copied and links to the Discord message instead, since it's too big to scan for tokens. That includes images, video and audio, because Discord takes a file's type from its name. Keeping archives off the branch also keeps them out of everyone's clones.
+Attachments are copied into the repository, because Discord's attachment links expire. Images and text files up to 10 MiB go on an orphan `discord-attachments` branch, so they show in the browser. Other files up to 10 MiB go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. A file Discord no longer serves, say because its message was deleted while it waited, is linked to the Discord message instead of holding up the replies after it. Anything over 10 MiB isn't copied and links to the Discord message instead, since it's too big to scan for tokens. That includes images, video and audio, because Discord takes a file's type from its name. Keeping archives off the branch also keeps them out of everyone's clones.
 
 The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI, and the release tags point at it for the same reason. The repository needs at least one commit. If a branch or release with that name already exists and wasn't made by this cog, the cog refuses to use it. Each copied attachment line in an issue or comment ends with a hidden `<!-- discord-attachment:branch:PATH -->` or `<!-- discord-attachment:release:TAG/NAME -->` marker, so tools can find the files without parsing Markdown.
 
@@ -182,4 +187,4 @@ If an uncertain create really made nothing, the post stays stuck and the log say
 
 ## Data
 
-The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. It also keeps the Discord IDs of ignored users. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
+The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. It also keeps the Discord IDs of ignored and trusted users. A Red data deletion request takes a user off the trust list. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
