@@ -793,8 +793,10 @@ class ForumIssues(commands.Cog):
         p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0,
                  issue_state=issue_state(target))  # the original's, so this pass tags it right
         # The confirm wait and reopen notes belong to the old issue; left on, the timeout would close the original.
-        for k in ("swept", "waiting", "reopening", "reopen_note"):
+        for k in ("waiting", "reopening", "reopen_note"):
             p.pop(k, None)
+        # The original's PRs start here, before the sweep moves the cursor past replies made since.
+        await self.baseline(gh, p)
         await self.save(p)
 
     async def react(self, p: dict, message_id: Union[int, str]) -> None:
@@ -1732,7 +1734,7 @@ class ForumIssues(commands.Cog):
             p = (await self.config.guild(ctx.guild).posts()).get(str(thread.id))
         if p is None:
             return await ctx.send("That post isn't tracked. `fi link` attaches it to an issue.")
-        scanned = p["attempted"] and not p["issue_number"]
+        scanned, at = p["attempted"] and not p["issue_number"], p.get("attempted_at")
         if scanned:
             gh = await self.github()
             if gh is None:
@@ -1747,14 +1749,17 @@ class ForumIssues(commands.Cog):
                 p = posts.get(str(thread.id))
                 if p is None:
                     return await ctx.send("That post isn't tracked any more.")
-                if scanned and p["attempted"] and not p["issue_number"]:  # unchanged while we looked
+                # The same create attempt as the scan looked for: an overlapping retry may have let a new one run.
+                fresh = scanned and p["attempted"] and not p["issue_number"] and p.get("attempted_at") == at
+                number = (issue["number"] if issue else 0) if fresh else p["issue_number"]
+                other = number and self.follower(every, p["repo"], number, str(thread.id))
+                if other:  # checked before p changes, since leaving this block saves it
+                    return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
+                if fresh:
                     if issue:
                         p["issue_number"], p["issue_url"] = issue["number"], issue["html_url"]
                     else:
                         p["attempted"] = False  # checked: no issue carries the marker, so creating one is safe
-                other = p["issue_number"] and self.follower(every, p["repo"], p["issue_number"], str(thread.id))
-                if other:
-                    return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
                 for key in ("gave_up", "failures", "retired"):
                     p.pop(key, None)
                 if p.get("blocked") is not None:
