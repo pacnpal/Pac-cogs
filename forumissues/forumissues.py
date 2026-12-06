@@ -642,8 +642,14 @@ class ForumIssues(commands.Cog):
         if p.get("buttons") and p.get("buttons_on", True) != is_open:
             await self.set_buttons(p, is_open)
         w = p.get("waiting")
-        if w and not w.get("closing") and not (forum.get("confirm") and is_open):
+        if w and w.get("closing"):
+            # A timeout close whose PATCH failed is only sent again while the settings still ask for it.
+            # Once it's closed, the close is ours and still gets its comment.
+            drop = is_open and not (forum.get("confirm") and forum.get("close_after", 14))
+        else:
             # Confirm turned off, or a maintainer closed it: a clock left running would close it on a reopen.
+            drop = not (forum.get("confirm") and is_open)
+        if w and drop:
             p["waiting"] = None
             await self.save(p)
         elif w and (w.get("closing") or is_open):
