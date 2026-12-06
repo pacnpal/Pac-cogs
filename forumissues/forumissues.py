@@ -1050,7 +1050,8 @@ class ForumIssues(commands.Cog):
             elif small:  # only scanned files are copied
                 # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}".rstrip(".")
-                link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
+                # the bytes already read for the scan, so the file isn't downloaded twice
+                link, tag = await gh.upload_asset(p["repo"], asset, len(data), a.content_type or "", data)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
             else:
                 body += f"\n\nAttachment (too large to copy): [{name}]({url})"
@@ -1772,10 +1773,14 @@ class ForumIssues(commands.Cog):
                 return await ctx.send(f"Couldn't check GitHub, so nothing changed: {e}")
         async with self.lock:
             every = await self.config.all_guilds()
+            ignored = await self.config.guild(ctx.guild).ignored()
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts.get(str(thread.id))
                 if p is None:
                     return await ctx.send("That post isn't tracked any more.")
+                if p.get("creator_id") in ignored:  # the ignore list wins over a retry
+                    return await ctx.send("That post's author is ignored. Run `fi ignore` on them again to stop "
+                                          "ignoring them, then retry.")
                 # The same create attempt as the scan looked for: an overlapping retry may have let a new one run.
                 fresh = scanned and p["attempted"] and not p["issue_number"] and p.get("attempted_at") == at
                 number = (issue["number"] if issue else 0) if fresh else p["issue_number"]

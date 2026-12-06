@@ -49,7 +49,7 @@ In both modes, once a pull request in the same repository says it fixes the issu
 
 ## Keeping spam and secrets out
 
-Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi retry <post>` sends it anyway. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them.
+Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi retry <post>` sends it anyway. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them. `fi retry` won't send an ignored user's post until you do.
 
 One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
 
