@@ -95,6 +95,16 @@ Think about who can reach it. Anyone in the Discord server can now put text in f
 
 Text copied from Discord still has its `@` broken, so posters can't trigger GitHub bots by mentioning them. Its `#123` references are broken the same way, so chat in a post doesn't cross-reference random issues or pull requests.
 
+### Using a Claude Code routine instead
+
+A [Claude Code routine](https://code.claude.com/docs/en/routines) can play the agent instead of the workflow. Give the routine that handles new issues a GitHub trigger on **Issue: opened**. Routines have no trigger for new comments, and **all issue events** doesn't include them, so the cog starts the routine that answers replies itself:
+
+1. In that routine's edit dialog, add an **API** trigger, copy the Fire URL and generate a token.
+2. DM the bot `[p]set api forumissues fire_url <FIRE_URL> fire_token <TOKEN>`.
+3. Tell the routine in its prompt to handle the comments linked in the `routine-fire-payload` block. Fire text arrives marked as untrusted, and the routine ignores it unless its prompt says to act on it.
+
+Each time a batch of Discord replies lands on GitHub, the cog POSTs to the Fire URL once, with a link to each new comment, so one batch is one run. The text has links only, never anything from Discord, and the routine reads the replies on GitHub. If the POST fails, the cog logs it and the replies stay on GitHub. `[p]set api forumissues fire_url off` turns it off. Routines have hourly run limits, so `[p]fi relay #forum poster` keeps a busy post from using them up.
+
 ## Setup
 
 1. Turn on the **Message Content** intent for your bot in the Discord developer portal.

@@ -22,6 +22,8 @@ from .text import (clean, code_safe, decode, fit, held_word, md_text, mentions, 
 log = logging.getLogger("red.pac-cogs.forumissues")
 
 TOKEN_SERVICE = "forumissues"  # nosec B105
+# ponytail: the routine fire endpoint's beta header; bump it when Anthropic ships a new dated one.
+FIRE_BETA = "experimental-cc-routine-2026-04-01"
 # Overlap for activation/archive cutoffs, so a host clock ahead of Discord does not drop new posts.
 CLOCK_SKEW = timedelta(minutes=5)
 # How long an uncertain create holds its repo's comment cursor, so a recovered issue's comments
@@ -1173,21 +1175,48 @@ class ForumIssues(commands.Cog):
             return True
         return isinstance(user, discord.Member) and thread.permissions_for(user).manage_threads
 
+    async def fire(self, links: List[str]) -> None:
+        """Starts the Claude Code routine set with `[p]set api forumissues fire_url ... fire_token ...`, if any.
+        Best effort: a failure is logged, and the replies stay on GitHub either way."""
+        tokens = await self.bot.get_shared_api_tokens(TOKEN_SERVICE)
+        url, token = tokens.get("fire_url"), tokens.get("fire_token")
+        if not url or not token or url == "off":  # Red's set api can't drop one key, so "off" turns it off
+            return
+        if not url.startswith("https://"):
+            return log.warning("fire_url must be an HTTPS URL; not starting the routine")
+        headers = {"Authorization": f"Bearer {token}", "anthropic-beta": FIRE_BETA,
+                   "anthropic-version": "2023-06-01"}
+        # Links only, no Discord text: the routine reads the comments on GitHub, so nothing from chat rides in.
+        text = "New Discord replies on GitHub:\n" + "\n".join(links)
+        try:
+            async with self.session.post(url, json={"text": text}, headers=headers) as r:
+                if r.status >= 400:
+                    log.warning("Routine fire returned HTTP %s: %s", r.status, (await r.text())[:200])
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            log.warning("Routine fire failed: %r", e)
+
     async def to_github(self, gh: GitHubApp, p: dict, forum: dict) -> None:
-        while p["to_github"]:
-            # Once a pull request for the issue is open, everything relayed moves there in all and poster mode,
-            # mentions from others in poster mode included. In mentions mode agents and confirm still read the
-            # timeline, but replies stay on the issue.
-            body = p["to_github"][0]
-            n = (p.get("pr") if forum.get("relay") in AUTO else 0) or p["issue_number"]
-            cid = await gh.comment(p["repo"], n, body)
-            if n not in p.setdefault("sent_to", []):
-                p["sent_to"].append(n)  # edits find the comment here even once the PR is unlinked
-            ids = re.findall(r"discord-message:(\d+)", body.rsplit("\n", 1)[-1])
-            if cid and ids:
-                p.setdefault("watch", []).append({"repo": p["repo"], "comment": cid, "messages": ids, "at": time.time()})
-            p["to_github"].pop(0)
-            await self.save(p)
+        links = []
+        try:
+            while p["to_github"]:
+                # Once a pull request for the issue is open, everything relayed moves there in all and poster mode,
+                # mentions from others in poster mode included. In mentions mode agents and confirm still read the
+                # timeline, but replies stay on the issue.
+                body = p["to_github"][0]
+                n = (p.get("pr") if forum.get("relay") in AUTO else 0) or p["issue_number"]
+                cid = await gh.comment(p["repo"], n, body)
+                if n not in p.setdefault("sent_to", []):
+                    p["sent_to"].append(n)  # edits find the comment here even once the PR is unlinked
+                ids = re.findall(r"discord-message:(\d+)", body.rsplit("\n", 1)[-1])
+                if cid and ids:
+                    p.setdefault("watch", []).append({"repo": p["repo"], "comment": cid, "messages": ids, "at": time.time()})
+                p["to_github"].pop(0)
+                await self.save(p)
+                # /issues/N redirects to /pull/N, so this works for replies that went to a pull request too.
+                links.append(f"{p['issue_url'].rsplit('/', 1)[0]}/{n}" + (f"#issuecomment-{cid}" if cid else ""))
+        finally:
+            if links:  # one run per batch, even when a later comment in it failed
+                await self.fire(links)
         for key, deleted in list(p.get("edits", {}).items()):
             await self.sync_edit(gh, p, key, deleted)
             del p["edits"][key]
