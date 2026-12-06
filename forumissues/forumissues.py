@@ -936,10 +936,11 @@ class ForumIssues(commands.Cog):
         if new:
             told += new
             # With the author's ID, so they're pinged even when they aren't the poster.
+            # An erased creator leaves no one to ping, and "None" would break notify's int().
             p["to_discord"].append([
-                f"<@{author}> That looked like it had a {' and a '.join(new)} in it, so I left "
+                f"{f'<@{author}> ' if author else ''}That looked like it had a {' and a '.join(new)} in it, so I left "
                 f"it out of the GitHub copy ({message_url(p, mid)}). It's still visible here. If it's real, revoke "
-                "it and edit or delete your message.", str(author)])
+                "it and edit or delete your message.", str(author) if author else None])
 
     async def opening_body(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         url = message_url(p, p["thread_id"])
@@ -1041,8 +1042,8 @@ class ForumIssues(commands.Cog):
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
                 try:
-                    data.decode(enc)
-                    binary = False
+                    # A NUL never shows up in text but pads archives like tar, which decode as UTF-8 fine.
+                    binary = "\x00" in data.decode(enc)
                 except UnicodeDecodeError:
                     binary = True  # bytes that aren't text; a real U+FFFD in a text file decodes fine
                 if found and binary:
