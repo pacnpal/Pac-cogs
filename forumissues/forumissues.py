@@ -208,11 +208,22 @@ class ForumIssues(commands.Cog):
                     posts = self.config.guild_from_id(gid).posts
                     if p.get("creator_id") == str(user_id):
                         await posts.set_raw(tid, "creator_id", value=None)
-                    # A queued credential warning names its reader too, poster or not.
-                    queued = [[e[0].replace(f"<@{user_id}> ", ""), None, *e[2:]] if isinstance(e, list) and e[1] == str(user_id)
-                              else e for e in p.get("to_discord", [])]
+                    # A queued credential warning names its reader too, poster or not, and a queued reply
+                    # pings the author of the message it answers.
+                    uid, queued = str(user_id), []
+                    for e in p.get("to_discord", []):
+                        if isinstance(e, list):
+                            e = list(e)
+                            if e[1] == uid:
+                                e[0], e[1] = e[0].replace(f"<@{uid}> ", ""), None
+                            if len(e) > 3 and e[3] == uid:
+                                e[3] = None
+                        queued.append(e)
                     if queued != p.get("to_discord", []):
                         await posts.set_raw(tid, "to_discord", value=queued)
+                    authors = {k: None if v == uid else v for k, v in p.get("authors", {}).items()}
+                    if authors != p.get("authors", {}):
+                        await posts.set_raw(tid, "authors", value=authors)
                 if str(user_id) in data.get("trust", []):
                     async with self.config.guild_from_id(gid).trust() as trust:
                         trust.remove(str(user_id))
@@ -1100,9 +1111,9 @@ class ForumIssues(commands.Cog):
         return body, kinds
 
     async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None,
-                     user: Optional[str] = None, reply: Optional[str] = None) -> discord.Message:
+                     user: Optional[str] = None, reply: Optional[str] = None, reply_ping: bool = True) -> discord.Message:
         """Sends content once: a lost response or restart finds the earlier copy in the history.
-        reply makes it a Discord reply to that message, which pings its author.
+        reply makes it a Discord reply to that message, which pings its author when reply_ping is set.
         Messages with the Resolved button are recorded in p["buttons"]; the caller saves p."""
         me = self.bot.user
         thread = await self.post_thread(p)
@@ -1123,7 +1134,8 @@ class ForumIssues(commands.Cog):
                                                               fail_if_not_exists=False)
             # No link previews: a GitHub link would unfurl into a card naming whoever wrote it.
             sent = await thread.send(content, nonce=nonce, **extra, suppress_embeds=True,
-                                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users))
+                                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users,
+                                                                              replied_user=reply_ping))
         if view is self.view and str(sent.id) not in p.setdefault("buttons", []):
             p["buttons"].append(str(sent.id))
         return sent
@@ -1187,6 +1199,8 @@ class ForumIssues(commands.Cog):
         if batch:
             p["to_github"].append(await self.relay(gh, p, batch))
             p.setdefault("relayed", []).extend(str(m.id) for m in batch)
+            # Who to ping when a GitHub comment replies to one; None once they ask for their data to be deleted.
+            p.setdefault("authors", {}).update({str(m.id): str(m.author.id) for m in batch})
             p["cursor"] = str(max(int(p["cursor"]), batch[-1].id))
             batch.clear()
             await self.save(p)
@@ -1388,8 +1402,10 @@ class ForumIssues(commands.Cog):
             await self.save(p)
         while p["to_discord"]:
             e = p["to_discord"][0]
-            text, user, reply = (e, None, None) if isinstance(e, str) else (*e, None)[:3]
-            await self.notify(p, text, True, user=user, reply=reply)  # pings whoever the text mentions or it replies to
+            # text, or [text, user to ping, message it replies to, that message's author ("" unknown, None: no ping)]
+            e = [e] if isinstance(e, str) else e
+            text, user, reply, author = (e + [None, None, ""])[:4]  # an entry without a reply has no author
+            await self.notify(p, text, True, user=user, reply=reply, reply_ping=author is not None)
             p["to_discord"].pop(0)
             await self.save(p)
         while p.get("offers"):
@@ -1502,13 +1518,13 @@ class ForumIssues(commands.Cog):
 
     @staticmethod
     def deliver(p: dict, forum: dict, content: str, source: str, said: Optional[str] = None,
-                user: Optional[str] = None, reply: Optional[str] = None) -> None:
+                user: Optional[str] = None, reply: Optional[str] = None, author: Optional[str] = "") -> None:
         """Queues content for the post, or for the moderators when what was said (default: content) has a
         held word in it. Callers pass said so links and repo names in the header don't count. The
         commenter's shown name does count, since it's in the header the poster sees."""
         word = held_word(content if said is None else said, forum.get("hold_words", HOLD_WORDS))
         if word is None:
-            p["to_discord"].append([content, user, reply] if user or reply else content)
+            p["to_discord"].append([content, user, reply, author] if user or reply else content)
             return
         log.info("held %s for forum post %s: it says %r", source, p["thread_id"], word)
         p.setdefault("to_mods", []).append(fit(
@@ -1548,12 +1564,14 @@ class ForumIssues(commands.Cog):
             relayed = p.get("relayed", [])
             reply = asked.group(1) if asked and asked.group(1) in (*relayed, p["thread_id"]) else \
                 max((i for i in relayed if int(i) <= before), key=int, default=p["thread_id"])
+        # Its author, to ping: None after a data deletion request, "" for a message relayed before authors were kept.
+        author = p["creator_id"] if reply == p["thread_id"] else p.get("authors", {}).get(reply, "")
         poster = p["creator_id"] if ping and PING_POSTER in body else None
         who = f"<@{poster}> " if poster else ""
         # An agent shows under its display name, so its product name never reaches the post.
         name, said = names.get(login.lower()) or login, clean(strip_mention(slug, body))
         content = f"{who}**{md_text(name)}** commented on GitHub: <{c['html_url']}>\n{quote(said)}"
-        self.deliver(p, forum, fit(content, hint), c["html_url"], f"{name}\n{said}", poster, reply)
+        self.deliver(p, forum, fit(content, hint), c["html_url"], f"{name}\n{said}", poster, reply, author)
         return True
 
     # ---- commands -----------------------------------------------------------------------------
