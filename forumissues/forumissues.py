@@ -1236,7 +1236,10 @@ class ForumIssues(commands.Cog):
         if key in ("title", p["thread_id"]):
             if p.get("linked"):
                 return  # fi link attached someone else's issue: the post never wrote its title or body
-            repo, n = p.get("origin", (repo, n))  # after a follow, the issue this post opened, not the original
+            if p.get("origin"):  # after a follow, the issue this post opened, not the original
+                # Read through issue(), which follows a transfer or rename; a PATCH to the old place would fail.
+                o = await gh.issue(*p["origin"])
+                p["origin"] = repo, n = [o["repository_url"].split("/repos/", 1)[1], o["number"]]
         thread = await self.post_thread(p)
         m = None
         if not deleted and key == p["thread_id"]:
@@ -1831,9 +1834,11 @@ class ForumIssues(commands.Cog):
 
     @staticmethod
     def follower(every: dict, repo: str, number: int, thread_id: str) -> Optional[str]:
-        """Another live post, in any server, that follows this issue: the sweep relays its comments to each one."""
+        """Another live post, in any server, that follows this issue: the sweep relays its comments to each one.
+        A post in a forum fi remove dropped isn't synced, so it doesn't count."""
         return next((t for g in every.values() for t, q in g.get("posts", {}).items()
-                     if t != thread_id and not q.get("gave_up") and q.get("repo", "").lower() == repo.lower()
+                     if t != thread_id and not q.get("gave_up") and q.get("forum_id") in g.get("forums", {})
+                     and q.get("repo", "").lower() == repo.lower()
                      and q.get("issue_number") == number), None)
 
     @fi.command(name="link")
