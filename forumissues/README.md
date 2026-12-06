@@ -135,7 +135,7 @@ A transferred issue is followed to its new repository, as long as the App is ins
 
 If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. `[p]fi retry <post>` tries it again.
 
-Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all`, with confirm on or agents listed, or with a linked pull request. That's fine for a community server. If you have thousands of open posts, raise the interval.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all`, with confirm on or agents listed, or with a linked pull request. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message or edit in the post, or a new comment on the issue, brings it back. So does a message sent while the bot was offline: it unarchives the post, and the next poll sees it. The cog also reads each retired post's issue once an hour, so reopening, closing or transferring it without a comment brings the post back within the hour.
 
 ## When an issue create is uncertain
 
