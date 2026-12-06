@@ -21,8 +21,8 @@ jobs:
   # Picks the branch first, so the runs that write to it can queue on it below. An issue and the
   # pull request fixing it are two threads sharing one branch.
   pick:
-    # Only the cog's new issues and relayed Discord replies. Its resolve and confirm-wait comments
-    # and the agent's own comments don't match, so nothing loops.
+    # Only the cog's new issues and relayed Discord replies. Its resolve, still-broken, confirm-wait
+    # and timeout comments and the agent's own comments don't match, so nothing loops.
     if: >-
       github.event.sender.login == format('{0}[bot]', vars.FORUMISSUES_APP) &&
       github.event.issue.state == 'open' &&
@@ -111,6 +111,17 @@ jobs:
           client-id: ${{ vars.AGENT_CLIENT_ID }}
           private-key: ${{ secrets.AGENT_PRIVATE_KEY }}
 
+      # First thing, so the poster sees it quickly: the cog copies a 👀 on the comment or issue
+      # onto their Discord message.
+      - name: React to what started the run
+        env:
+          GH_TOKEN: ${{ steps.agent.outputs.token }}
+          COMMENT: ${{ github.event.comment.id }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -n "$COMMENT" ]; then path="issues/comments/$COMMENT"; else path="issues/$NUMBER"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/$path/reactions" -f content=eyes > /dev/null || true
+
       - name: Look up the agent App's bot user
         id: bot
         env:
@@ -188,7 +199,7 @@ jobs:
 
             1. Read the whole thread with `gh issue view` or `gh pr view` plus `--comments`.
                On a pull request, also read the issue it fixes.
-            2. Each attachment line ends with a hidden marker that says where the file is:
+            2. Each copied attachment line ends with a hidden marker that says where the file is:
                `discord-attachment:branch:<path>` is at .discord-attachments/<path>, and
                `discord-attachment:release:<tag>/<name>` is fetched with
                `gh release download <tag> --pattern <name> --dir .discord-attachments/release`.

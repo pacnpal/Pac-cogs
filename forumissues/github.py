@@ -41,7 +41,7 @@ _HINTS = {
     0: "transport failed; the request outcome may be unknown",
     -1: "requests paused by a GitHub rate-limit backoff",
     401: "check the GitHub App ID and private key",
-    403: "check the App's Issues and Contents write permissions and rate limits",
+    403: "check the App's Issues, Pull requests and Contents write permissions and rate limits",
     404: "check the repository name and that the GitHub App is installed on it",
     301: "the issue or repository moved",
     409: "the repository is empty; push an initial commit so attachments can be stored",
@@ -331,12 +331,16 @@ class GitHubApp:
     async def moved(self, repo: str, path: str) -> Any:
         """Reads path after repo was renamed or the issue transferred within the same installation. The
         per-repo token can't reach another repository, so this mints a one-off one for the installation."""
+        return await self._follow(path, await self.wide_token(repo))
+
+    async def wide_token(self, repo: str) -> str:
+        """A one-off token for repo's whole installation, for reads that reach into its other repositories."""
         bearer = self._jwt()
         inst = await self._follow(f"/repos/{repo}/installation", bearer)
         t = await self._do("POST", f"/app/installations/{int(inst['id'])}/access_tokens", bearer)
         if not t or not t.get("token"):
             raise GitHubError(0, "GitHub returned no installation token")
-        return await self._follow(path, t["token"])
+        return t["token"]
 
     async def renamed(self, repo: str) -> bool:
         """True when repo now redirects, which a rename does and an issue transfer doesn't."""
@@ -525,15 +529,45 @@ class GitHubApp:
 
     async def comments_since(self, repo: str, since: datetime) -> List[dict]:
         out: List[dict] = []
-        async for page in self.pages(repo, "/issues/comments", {"sort": "created", "direction": "asc", "since": iso(since)}):
+        # Cached: since only moves when a comment arrives, so a quiet repo's quick polls get free 304s.
+        async for page in self.pages(repo, "/issues/comments", {"sort": "created", "direction": "asc", "since": iso(since)},
+                                     cache=True):
             out.extend(page)
         return out
 
-    async def comment(self, repo: str, number: int, body: str) -> None:
+    async def comment(self, repo: str, number: int, body: str) -> int:
         """Posts body, whose last line is a unique marker, unless a lost earlier attempt already did:
-        comment creation has no idempotency key."""
+        comment creation has no idempotency key. Returns the comment's ID either way."""
         marker = body.rsplit("\n", 1)[-1]
         async for page in self.pages(repo, f"/issues/{number}/comments"):
-            if any((c.get("body") or "").endswith(marker) for c in page):
-                return
-        await self.request(repo, "POST", f"/issues/{number}/comments", {"body": neutralize(body)})
+            for c in page:
+                if (c.get("body") or "").endswith(marker):
+                    return int(c["id"])
+        return int((await self.request(repo, "POST", f"/issues/{number}/comments", {"body": neutralize(body)}))["id"])
+
+    async def duplicate_of(self, repo: str, number: int) -> Optional[Tuple[str, int]]:
+        """The issue this one was closed as a duplicate of, as (repo, number). REST's marked_as_duplicate
+        timeline event doesn't name it, so this asks GraphQL. None when GitHub doesn't say or can't show it.
+        Raises when the query fails, so a hiccup doesn't count as "no original"."""
+        owner, name = repo.split("/", 1)
+        query = ("query($o:String!,$n:String!,$i:Int!){repository(owner:$o,name:$n){issue(number:$i){"
+                 "timelineItems(itemTypes:[MARKED_AS_DUPLICATE_EVENT],last:1){nodes{...on MarkedAsDuplicateEvent{"
+                 "canonical{...on Issue{number repository{nameWithOwner}}}}}}}}}")
+        # GitHub Enterprise serves GraphQL at /api/graphql next to the REST /api/v3.
+        url = self.base[:-len("/v3")] + "/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
+        # The original can sit in another repository: a token scoped to this one would hide it.
+        out = await self._do("POST", "", await self.wide_token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
+                             repo=repo, url=url)
+        if not isinstance(out, dict) or not out.get("data"):
+            # A failed query isn't an answer: retry next poll rather than close quietly for good. Errors beside
+            # data mean a field GitHub won't show, like an original the App can't read; that is an answer.
+            err = ((out or {}).get("errors") or [{}])[0] if isinstance(out, dict) else {}
+            raise GitHubError(0, f"GitHub GraphQL: {err.get('message') or 'no data'}")
+        node = out["data"]
+        for key in ("repository", "issue", "timelineItems"):
+            node = node.get(key) or {}
+        nodes = node.get("nodes") or [{}]
+        canon = (nodes[-1] or {}).get("canonical") or {}
+        if not canon.get("number") or not (canon.get("repository") or {}).get("nameWithOwner"):
+            return None
+        return canon["repository"]["nameWithOwner"], int(canon["number"])
