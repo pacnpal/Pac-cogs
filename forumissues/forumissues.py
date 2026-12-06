@@ -882,7 +882,8 @@ class ForumIssues(commands.Cog):
             elif small:  # only scanned files are copied
                 # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
                 asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}".rstrip(".")
-                link, tag = await gh.upload_asset(p["repo"], asset, a.size, a.content_type or "", a.url)
+                # the bytes already read for the scan, so the file isn't downloaded twice
+                link, tag = await gh.upload_asset(p["repo"], asset, len(data), a.content_type or "", data)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
             else:
                 body += f"\n\nAttachment (too large to copy): [{name}]({url})"
@@ -1538,10 +1539,14 @@ class ForumIssues(commands.Cog):
     async def fi_retry(self, ctx: commands.Context, thread: discord.Thread) -> None:
         """Try a post again: one the cog gave up on, or one a limit refused."""
         async with self.lock:
+            ignored = await self.config.guild(ctx.guild).ignored()
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts.get(str(thread.id))
                 if p is None:
                     return await ctx.send("That post isn't tracked.")
+                if p.get("creator_id") in ignored:  # the ignore list wins over a retry
+                    return await ctx.send("That post's author is ignored. Run `fi ignore` on them again to stop "
+                                          "ignoring them, then retry.")
                 for key in ("gave_up", "failures"):
                     p.pop(key, None)
                 if p.get("blocked") is not None:
