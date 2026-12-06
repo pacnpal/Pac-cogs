@@ -41,6 +41,8 @@ HOLD_WORDS = ["claude", "anthropic"]
 AUTO = ("all", "poster")
 # GitHub accounts whose comments reach Discord. Anyone else on a public repo could phish the server.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+# A GitHub comment carrying this never reaches Discord, whoever wrote it and whatever the relay mode.
+SKIP = "<!-- discord-skip -->"
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
 # A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
@@ -1457,7 +1459,7 @@ class ForumIssues(commands.Cog):
         login = c["user"]["login"]
         body = c.get("body") or ""
         # The App's own comments carry Discord text and must not echo back.
-        if login.lower() == f"{slug}[bot]".lower():
+        if login.lower() == f"{slug}[bot]".lower() or SKIP in body:
             return False
         every = forum.get("relay") in AUTO
         # On a linked pull request, bots (CI, review tools) only get through by mentioning the App,
