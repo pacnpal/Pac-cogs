@@ -535,9 +535,15 @@ class ForumIssues(commands.Cog):
                                 and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 1]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
+                # A PR another post follows fixes both reports, so neither poster is pinged, as in sweep_repo.
+                # ponytail: of two posts that link the same PR in one poll, the first to refresh still pings its poster.
+                others = [q for g in (await self.config.all_guilds()).values() for q in g.get("posts", {}).values()
+                          if q["thread_id"] != p["thread_id"] and not q.get("gave_up")
+                          and q["repo"].lower() == repo.lower()] if backlog else []
                 p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, max(since, p.get("swept_since", 0))
                 for c in sorted(backlog, key=lambda c: c["id"]):
-                    self.from_github(slug, p, forum, c)
+                    n = int(c["issue_url"].rsplit("/", 1)[1])
+                    self.from_github(slug, p, forum, c, ping=not any(n in q.get("prs", []) for q in others))
                 await self.save(p)
             else:
                 # Nothing to replay; written with the next save. The later time wins: the cursor's can be older
@@ -646,6 +652,8 @@ class ForumIssues(commands.Cog):
                     repos[moved] = repos[old]  # keep the comment cursor, so nothing is relayed twice
         else:
             log.warning("issue %s#%s moved to %s#%s; following it", old, p["issue_number"], moved, issue["number"])
+            # Its PRs stay in the old repo: what was relayed to them stays findable for edits there.
+            p["followed"] = p.get("followed", []) + [[old, x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
         p["repo"], p["issue_number"], p["issue_url"] = moved, issue["number"], issue["html_url"]
         p["prs"], p["pr"] = [], 0
         p.pop("swept", None)
@@ -752,8 +760,12 @@ class ForumIssues(commands.Cog):
             me = self.bot.user
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
                 mentioned = me in m.mentions
-                if p.get("waiting") and str(m.author.id) == p["creator_id"]:
-                    p["waiting"] = None  # the poster is around, so no reminder or timeout close
+                w = p.get("waiting")
+                # The poster is around, so no reminder or timeout close. Only a message from after the fix
+                # counts: one read late from a backlog says nothing about whether the fix works.
+                if w and str(m.author.id) == p["creator_id"] and \
+                        discord.utils.snowflake_time(m.id).timestamp() >= w.get("fixed", 0):
+                    p["waiting"] = None
                 if not m.author.bot and (mentioned or forum.get("relay") == "all"):
                     poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel)
                     if poster and says_resolved(m.content, me.id):
@@ -862,7 +874,11 @@ class ForumIssues(commands.Cog):
         else:
             # ponytail: pages every comment on these; store comment IDs if edits get frequent.
             numbers = list(dict.fromkeys([n] + p.get("sent_to", []) + p.get("prs", [])))
-            cid = await gh.find_comment(repo, numbers, f"<!-- discord-message:{key} -->")
+            marker = f"<!-- discord-message:{key} -->"
+            cid = await gh.find_comment(repo, numbers, marker)
+            for old_repo, old_n in p.get("followed", []):
+                if cid is None:
+                    repo, cid = old_repo, await gh.find_comment(old_repo, [old_n], marker)
             if cid is None:
                 return
             if m is None:
@@ -900,8 +916,8 @@ class ForumIssues(commands.Cog):
     def reopen_done(self, p: dict) -> None:
         """The reopen is in. What's left is its comment, kept in p until it posts; the caller saves p."""
         p["reopen_note"] = p.pop("reopening")
-        # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
-        p["waiting"] = {"since": time.time()}
+        # Nudged, then closed, if the poster never answers; any message of theirs since the fix stops it.
+        p["waiting"] = {"since": time.time(), "fixed": parse_time(p["reopen_note"]).timestamp()}
 
     async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
         """The issue comment saying why the cog reopened it. Kept in p until it posts."""
