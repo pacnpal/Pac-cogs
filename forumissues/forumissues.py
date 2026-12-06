@@ -1730,7 +1730,9 @@ class ForumIssues(commands.Cog):
             posts = await self.config.guild(ctx.guild).posts()
             if str(thread.id) in posts:
                 return await ctx.send("That post is already tracked. Use `fi unlink` first, or `fi retry` to resume it.")
-            other = next((t for t, q in posts.items() if q.get("repo", "").lower() == p["repo"].lower()
+            # Every server's posts: the sweep relays a repo's comments to all of them.
+            every = [(t, q) for g in (await self.config.all_guilds()).values() for t, q in g.get("posts", {}).items()]
+            other = next((t for t, q in every if q.get("repo", "").lower() == p["repo"].lower()
                           and q.get("issue_number") == p["issue_number"]), None)
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
