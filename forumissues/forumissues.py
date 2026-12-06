@@ -667,10 +667,11 @@ class ForumIssues(commands.Cog):
                 return f"only members with the <@&{role}> role can open issues here"
         minutes = forum.get("cooldown", 0)
         if minutes:
-            cutoff = discord.utils.snowflake_time(int(p["thread_id"])) - timedelta(minutes=minutes)
+            mine = discord.utils.snowflake_time(int(p["thread_id"]))
             for q in (await self.config.guild_from_id(int(p["guild_id"])).posts()).values():
+                # Only posts opened before this one: a later one processed first must not refuse it.
                 if (q.get("creator_id") == str(a.id) and q["thread_id"] != p["thread_id"] and q.get("attempted")
-                        and discord.utils.snowflake_time(int(q["thread_id"])) > cutoff):
+                        and mine - timedelta(minutes=minutes) < discord.utils.snowflake_time(int(q["thread_id"])) < mine):
                     return f"you opened another issue less than {minutes} minutes before this one"
         return None
 
@@ -782,14 +783,19 @@ class ForumIssues(commands.Cog):
                 data = await a.read()
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
-                if found and "\ufffd" in text:
+                try:
+                    data.decode(enc)
+                    binary = False
+                except UnicodeDecodeError:
+                    binary = True  # bytes that aren't text; a real U+FFFD in a text file decodes fine
+                if found and binary:
                     # Not text: a redacted copy would be corrupt, and the original holds the credential.
                     kinds += found
                     body += f"\n\nAttachment (left out, it holds a credential): [{name}]({url})"
                     continue
                 if found:
                     data, kinds = cleaned.encode(enc), kinds + found
-                branch = image or bool(found) or "\ufffd" not in text
+                branch = image or bool(found) or not binary
             if branch:
                 path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
                 link = await gh.upload(p["repo"], path, data)
