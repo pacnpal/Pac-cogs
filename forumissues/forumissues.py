@@ -45,6 +45,13 @@ AUTO = ("all", "poster")
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 # A GitHub comment carrying this never reaches Discord, whoever wrote it and whatever the relay mode.
 SKIP = "<!-- discord-skip -->"
+# A GitHub comment is a Discord reply to the last message these name that was relayed (or the opening post);
+# else to the last one relayed before it, else to the opening post. The reply pings that message's author.
+REPLY_RE = re.compile(r"<!-- discord-reply:(\d+) -->")
+# A GitHub comment carrying this pings the poster too, e.g. when it asks them to confirm a fix.
+PING_POSTER = "<!-- discord-ping-poster -->"
+# On a line the bot wrote (not one starting with ">"): the Discord author is on the server's fi trust list.
+TRUST_MARK = "<!-- discord-trusted -->"
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
 # A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
@@ -157,8 +164,8 @@ class ForumIssues(commands.Cog):
         self.config = Config.get_conf(self, identifier=0x6F72756D49, force_registration=True)
         self.config.register_global(poll_interval=60, blocked_until=0.0, repos={})
         # forums: {channel_id: {repo, labels, since, scanned, confirm, close_after, relay, agents, mod_channel,
-        # hold_words, cooldown, min_age, role}}; posts: {thread_id: post}; ignored: [user_id]
-        self.config.register_guild(forums={}, posts={}, ignored=[])
+        # hold_words, cooldown, min_age, role}}; posts: {thread_id: post}; ignored, trust: [user_id]
+        self.config.register_guild(forums={}, posts={}, ignored=[], trust=[])
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
         self.lock = asyncio.Lock()
@@ -201,11 +208,25 @@ class ForumIssues(commands.Cog):
                     posts = self.config.guild_from_id(gid).posts
                     if p.get("creator_id") == str(user_id):
                         await posts.set_raw(tid, "creator_id", value=None)
-                    # A queued credential warning names its reader too, poster or not.
-                    queued = [[e[0].replace(f"<@{user_id}> ", ""), None] if isinstance(e, list) and e[1] == str(user_id)
-                              else e for e in p.get("to_discord", [])]
+                    # A queued credential warning names its reader too, poster or not, and a queued reply
+                    # pings the author of the message it answers.
+                    uid, queued = str(user_id), []
+                    for e in p.get("to_discord", []):
+                        if isinstance(e, list):
+                            e = list(e)
+                            if e[1] == uid:
+                                e[0], e[1] = e[0].replace(f"<@{uid}> ", ""), None
+                            if len(e) > 3 and e[3] == uid:
+                                e[3] = None
+                        queued.append(e)
                     if queued != p.get("to_discord", []):
                         await posts.set_raw(tid, "to_discord", value=queued)
+                    authors = {k: None if v == uid else v for k, v in p.get("authors", {}).items()}
+                    if authors != p.get("authors", {}):
+                        await posts.set_raw(tid, "authors", value=authors)
+                if str(user_id) in data.get("trust", []):
+                    async with self.config.guild_from_id(gid).trust() as trust:
+                        trust.remove(str(user_id))
 
     # ---- GitHub client -------------------------------------------------------------------
 
@@ -269,7 +290,7 @@ class ForumIssues(commands.Cog):
             forum = await self.watched(thread)
             p = (await self.config.guild(thread.guild).posts()).get(str(thread.id)) if forum else None
             if p and forum.get("confirm") and p["issue_number"] and not p.get("gave_up"):
-                if not self.may_resolve(p, user, thread):
+                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trust()):
                     msg = "Only the person who opened this post, or a moderator, can mark it resolved."
                 elif p.get("pr") and not force:
                     msg, view = f"A fix for this is still in review: <{pr_url(p)}>\nClose the issue anyway?", self.force_view
@@ -290,7 +311,7 @@ class ForumIssues(commands.Cog):
             p = (await self.config.guild(thread.guild).posts()).get(str(thread.id)) if forum else None
             last = p.get("broken", {}).get(str(interaction.message.id)) if p else None
             if last and p["issue_number"] and not p.get("gave_up"):
-                if not self.may_resolve(p, user, thread):
+                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trust()):
                     msg = "Only the person who opened this post, or a moderator, can reopen it."
                 elif p.get("broken_used") == last or time.time() - parse_time(last).timestamp() > BROKEN_WINDOW:
                     msg = f"Too late to reopen it from here. Reply in the post or on GitHub: <{p['issue_url']}>"
@@ -964,7 +985,7 @@ class ForumIssues(commands.Cog):
         text, found = redact(m.content)
         self.redacted(p, m.author.id, m.id, found + kinds)
         return (f"{quote(text)}{files}\n\n"
-                f"Posted by Discord user `{code_safe(m.author.name)}` (ID `{m.author.id}`).\n\n"
+                f"Posted by Discord user `{code_safe(m.author.name)}` {await self.id_note(p, m.author.id)}.\n\n"
                 f"[Original Discord post]({url})\n\n{issue_marker(p)}")
 
     async def relocate(self, gh: GitHubApp, p: dict, forum: dict, moved: str, issue: dict) -> None:
@@ -1054,7 +1075,12 @@ class ForumIssues(commands.Cog):
             small = a.size <= MAX_ATTACHMENT_BYTES
             branch = False
             if small:
-                data = await a.read()
+                try:
+                    data = await a.read()
+                except (discord.NotFound, discord.Forbidden):
+                    # Gone from Discord's CDN. A retry would fail the same way and hold up every later reply.
+                    body += f"\n\nAttachment (couldn't be copied from Discord): [{name}]({url})"
+                    continue
                 text, enc = decode(data)  # a Windows UTF-16 file would hide its tokens from a UTF-8 read
                 cleaned, found = redact(text)
                 try:
@@ -1085,8 +1111,9 @@ class ForumIssues(commands.Cog):
         return body, kinds
 
     async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None,
-                     user: Optional[str] = None) -> discord.Message:
+                     user: Optional[str] = None, reply: Optional[str] = None, reply_ping: bool = True) -> discord.Message:
         """Sends content once: a lost response or restart finds the earlier copy in the history.
+        reply makes it a Discord reply to that message, which pings its author when reply_ping is set.
         Messages with the Resolved button are recorded in p["buttons"]; the caller saves p."""
         me = self.bot.user
         thread = await self.post_thread(p)
@@ -1102,9 +1129,13 @@ class ForumIssues(commands.Cog):
             users = [discord.Object(int(u)) for u in ids] if mention and ids else False
             nonce = hashlib.sha256(f"{p['thread_id']}:{content}".encode()).hexdigest()[:24]
             extra = {"view": view} if view else {}
+            if reply:  # a deleted target just sends it as a plain message
+                extra["reference"] = discord.MessageReference(message_id=int(reply), channel_id=thread.id,
+                                                              fail_if_not_exists=False)
             # No link previews: a GitHub link would unfurl into a card naming whoever wrote it.
             sent = await thread.send(content, nonce=nonce, **extra, suppress_embeds=True,
-                                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users))
+                                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=users,
+                                                                              replied_user=reply_ping))
         if view is self.view and str(sent.id) not in p.setdefault("buttons", []):
             p["buttons"].append(str(sent.id))
         return sent
@@ -1119,6 +1150,7 @@ class ForumIssues(commands.Cog):
         if isinstance(thread, discord.Thread) and last and last > int(p["cursor"]):
             me = self.bot.user
             ignored = await self.config.guild_from_id(int(p["guild_id"])).ignored()
+            trust = await self.config.guild_from_id(int(p["guild_id"])).trust()
             batch: List[discord.Message] = []
             seen = None
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
@@ -1134,7 +1166,7 @@ class ForumIssues(commands.Cog):
                     if not batch:
                         p["cursor"] = str(m.id)
                     continue
-                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel)
+                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel, trust)
                 if poster and says_resolved(m.content, me.id):
                     await self.flush(gh, p, batch)
                     if p.get("pr"):
@@ -1167,14 +1199,16 @@ class ForumIssues(commands.Cog):
         if batch:
             p["to_github"].append(await self.relay(gh, p, batch))
             p.setdefault("relayed", []).extend(str(m.id) for m in batch)
+            # Who to ping when a GitHub comment replies to one; None once they ask for their data to be deleted.
+            p.setdefault("authors", {}).update({str(m.id): str(m.author.id) for m in batch})
             p["cursor"] = str(max(int(p["cursor"]), batch[-1].id))
             batch.clear()
             await self.save(p)
 
     @staticmethod
-    def may_resolve(p: dict, user: Any, thread: discord.Thread) -> bool:
-        """The poster, or a moderator who can manage the post."""
-        if str(user.id) == p["creator_id"]:
+    def may_resolve(p: dict, user: Any, thread: discord.Thread, trust: List[str]) -> bool:
+        """The poster, someone on the fi trust list, or a moderator who can manage the post."""
+        if str(user.id) in (p["creator_id"], *trust):
             return True
         return isinstance(user, discord.Member) and thread.permissions_for(user).manage_threads
 
@@ -1367,8 +1401,11 @@ class ForumIssues(commands.Cog):
             p["to_mods"].pop(0)
             await self.save(p)
         while p["to_discord"]:
-            text, user = (p["to_discord"][0], None) if isinstance(p["to_discord"][0], str) else p["to_discord"][0]
-            await self.notify(p, text, True, user=user)  # pings the post's creator, and a warning's reader
+            e = p["to_discord"][0]
+            # text, or [text, user to ping, message it replies to, that message's author ("" unknown, None: no ping)]
+            e = [e] if isinstance(e, str) else e
+            text, user, reply, author = (e + [None, None, ""])[:4]  # an entry without a reply has no author
+            await self.notify(p, text, True, user=user, reply=reply, reply_ping=author is not None)
             p["to_discord"].pop(0)
             await self.save(p)
         while p.get("offers"):
@@ -1431,9 +1468,15 @@ class ForumIssues(commands.Cog):
             # ponytail: cuts to half so neutralize's doubling still fits. Only mention-heavy text or long edits get here.
             body = body[:BODY_MAX // 2] + "\n\n(Cut short. The rest is in Discord.)"
         m = msgs[-1]
-        return (body + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
+        return (body + f"\n\nDiscord user `{code_safe(m.author.name)}` {await self.id_note(p, m.author.id)} "
                 f"[wrote in the forum post]({message_url(p, m.id)}).\n\n"
                 + "".join(f"<!-- discord-message:{x.id} -->" for x in msgs))
+
+    async def id_note(self, p: dict, user_id: int) -> str:
+        """(ID `n`), saying so when the user is on the fi trust list. Every line of Discord text above it is
+        quoted and a file name can't hold "<", so the mark only ever shows on a line the bot wrote."""
+        listed = str(user_id) in await self.config.guild_from_id(int(p["guild_id"])).trust()
+        return f"(ID `{user_id}`, trusted {TRUST_MARK})" if listed else f"(ID `{user_id}`)"
 
     async def sweep(self, gh: GitHubApp, guilds: Dict[int, dict], repos: Optional[set] = None) -> None:
         """Queues issue comments that mention the App for their linked Discord posts. repos limits it."""
@@ -1474,13 +1517,14 @@ class ForumIssues(commands.Cog):
         await self.config.repos.set_raw(repo, value=state)
 
     @staticmethod
-    def deliver(p: dict, forum: dict, content: str, source: str, said: Optional[str] = None) -> None:
+    def deliver(p: dict, forum: dict, content: str, source: str, said: Optional[str] = None,
+                user: Optional[str] = None, reply: Optional[str] = None, author: Optional[str] = "") -> None:
         """Queues content for the post, or for the moderators when what was said (default: content) has a
         held word in it. Callers pass said so links and repo names in the header don't count. The
         commenter's shown name does count, since it's in the header the poster sees."""
         word = held_word(content if said is None else said, forum.get("hold_words", HOLD_WORDS))
         if word is None:
-            p["to_discord"].append(content)
+            p["to_discord"].append([content, user, reply, author] if user or reply else content)
             return
         log.info("held %s for forum post %s: it says %r", source, p["thread_id"], word)
         p.setdefault("to_mods", []).append(fit(
@@ -1511,11 +1555,23 @@ class ForumIssues(commands.Cog):
         # Poster mode only takes the poster's replies without a mention, and this is read by everyone in the post.
         hint = ("\n-# Reply in this post to answer on GitHub." if forum.get("relay") == "all" else
                 f"\n-# Mention {self.bot.user.mention} in this post to reply on GitHub.")
-        who = f"<@{p['creator_id']}> " if p["creator_id"] and ping else ""
+        # A reply to the message it answers pings that message's author, so the poster isn't pinged on every
+        # comment. Not on a PR shared by two posts: neither post's people asked there.
+        reply = None
+        if ping:
+            before = discord.utils.time_snowflake(parse_time(c["created_at"]), high=True) if c.get("created_at") else 1 << 64
+            relayed = p.get("relayed", [])
+            # A comment answering several messages names each; the last one it names is the one it replies to.
+            asked = [i for i in REPLY_RE.findall(body) if i in (*relayed, p["thread_id"])]
+            reply = asked[-1] if asked else max((i for i in relayed if int(i) <= before), key=int, default=p["thread_id"])
+        # Its author, to ping: None after a data deletion request, "" for a message relayed before authors were kept.
+        author = p["creator_id"] if reply == p["thread_id"] else p.get("authors", {}).get(reply, "")
+        poster = p["creator_id"] if ping and PING_POSTER in body else None
+        who = f"<@{poster}> " if poster else ""
         # An agent shows under its display name, so its product name never reaches the post.
         name, said = names.get(login.lower()) or login, clean(strip_mention(slug, body))
         content = f"{who}**{md_text(name)}** commented on GitHub: <{c['html_url']}>\n{quote(said)}"
-        self.deliver(p, forum, fit(content, hint), c["html_url"], f"{name}\n{said}")
+        self.deliver(p, forum, fit(content, hint), c["html_url"], f"{name}\n{said}", poster, reply, author)
         return True
 
     # ---- commands -----------------------------------------------------------------------------
@@ -1786,6 +1842,24 @@ class ForumIssues(commands.Cog):
                 else:
                     ignored.append(str(user.id))
                     said = f"Ignoring {user.mention}'s new posts and replies."
+        await ctx.send(said, allowed_mentions=discord.AllowedMentions.none())
+
+    @fi.command(name="trust")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_trust(self, ctx: commands.Context, user: discord.User) -> None:
+        """Trust someone's word in every watched forum. Run it again to stop.
+
+        They can mark posts resolved or still broken like the poster, and what they say reaches GitHub marked
+        `<!-- discord-trusted -->`, so an agent can take it as coming from the maintainers."""
+        async with self.lock:
+            async with self.config.guild(ctx.guild).trust() as trust:
+                if str(user.id) in trust:
+                    trust.remove(str(user.id))
+                    said = f"No longer trusting {user.mention}."
+                else:
+                    trust.append(str(user.id))
+                    said = f"Trusting {user.mention}. Their replies reach GitHub marked as trusted."
         await ctx.send(said, allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="statustags")

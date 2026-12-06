@@ -102,7 +102,8 @@ def main():
     assert not p["to_discord"] and p["to_mods"], p
     # and goes through under its display name, with the login nowhere in the post
     p = relay("claude[bot]", "Fixed in 1.2.", {"agents": {"claude[bot]": "Support"}})
-    assert "**Support**" in p["to_discord"][0] and "claude" not in p["to_discord"][0].lower(), p
+    text = p["to_discord"][0][0]  # [text, user, reply target]
+    assert "**Support**" in text and "claude" not in text.lower(), p
     # a forum with hold words off lets it through
     p = relay("maint", "Asked Claude to look.", {"hold_words": []})
     assert p["to_discord"] and not p.get("to_mods"), p
