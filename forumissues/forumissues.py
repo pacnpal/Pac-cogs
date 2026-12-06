@@ -382,6 +382,9 @@ class ForumIssues(commands.Cog):
                         ok &= await self.step(self.scan(gh, p, forum), "Discord mention scan", p["thread_id"])
                         ok &= await self.step(self.to_github(gh, p, forum), "comment sync to GitHub", p["thread_id"])
                         ok &= await self.step(self.to_discord(p, forum), "comment sync to Discord", p["thread_id"])
+                    if p.get("retired") and any(p.get(k) for k in OWED):
+                        del p["retired"]  # the sync above queued work that hasn't gone out: keep polling for it
+                        await self.save(p)
                     if discover:  # counts polls, not the event cycles a mention queues
                         await self.count_failure(p, ok)
             # Sweep after the posts, so an issue recovered from a lost create response is mapped
@@ -390,7 +393,7 @@ class ForumIssues(commands.Cog):
                 await self.sweep(gh, guilds)
 
     async def closure_moved(self, gh: GitHubApp, p: dict, retired: Any) -> bool:
-        """Whether a retired post's issue was reopened or closed again. A failed read says no, except a
+        """Whether a retired post's issue was reopened, closed again or moved. A failed read says no, except a
         gone issue, which wakes the post so its failures count toward giving up."""
         try:
             issue = await gh.issue(p["repo"], p["issue_number"])
@@ -402,7 +405,9 @@ class ForumIssues(commands.Cog):
         except Exception:  # noqa: BLE001 - logged and retried at the next recheck
             log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
             return False
-        return issue.get("closed_at") != retired
+        # A transfer or a repo rename shows as a new identity, which process() follows.
+        moved = issue["repository_url"].split("/repos/", 1)[1]
+        return issue.get("closed_at") != retired or (moved.lower(), issue["number"]) != (p["repo"].lower(), p["issue_number"])
 
     async def count_failure(self, p: dict, ok: bool) -> None:
         if ok and not p.get("failures"):
