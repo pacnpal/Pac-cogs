@@ -58,8 +58,9 @@ SECRETS = [
 ]
 
 
-_BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF16_LE, "utf-16"),
-         (codecs.BOM_UTF16_BE, "utf-16"), (codecs.BOM_UTF8, "utf-8-sig"))
+# Named by byte order: the text keeps the BOM as U+FEFF, so encoding it back writes the same BOM in the same order.
+_BOMS = ((codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"), (codecs.BOM_UTF16_LE, "utf-16-le"),
+         (codecs.BOM_UTF16_BE, "utf-16-be"), (codecs.BOM_UTF8, "utf-8-sig"))
 
 
 def decode(data: bytes) -> "tuple[str, str]":
@@ -184,6 +185,7 @@ if __name__ == "__main__":
     for enc in ("utf-16", "utf-16-be", "utf-32", "utf-8-sig"):
         raw = (codecs.BOM_UTF16_BE if enc == "utf-16-be" else b"") + ("k=" + token).encode(enc)
         text, back = decode(raw)
-        assert redact(text) == ("k=[redacted]", ["GitHub token"]) and decode(redact(text)[0].encode(back))[0] == "k=[redacted]", enc
+        assert redact(text)[1] == ["GitHub token"] and decode(redact(text)[0].encode(back))[0].lstrip("\ufeff") == "k=[redacted]", enc
+        assert redact(text)[0].encode(back)[:4] == raw[:4], enc  # same BOM, same byte order
     assert decode(b"plain")[1] == "utf-8"
     print("ok")
