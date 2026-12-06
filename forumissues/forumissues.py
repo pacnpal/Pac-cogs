@@ -452,13 +452,7 @@ class ForumIssues(commands.Cog):
                 p["blocked"] = await self.refusal(p, forum, m)
                 await self.save(p)
             if p["blocked"] is not None:
-                if p["blocked"]:  # an ignored user's post is dropped without a word
-                    await self.notify(p, f"<@{m.author.id}> This post wasn't sent to GitHub: {p['blocked']}. "
-                                         "Ask a moderator if it should be; `fi retry` sends it.", True)
-                log.info("not sending forum post %s to GitHub: %s", p["thread_id"], p["blocked"] or "ignored user")
-                p["gave_up"] = True
-                await self.save(p)
-                return
+                return await self.refuse(p)
             p["body"] = await self.opening_body(gh, p, m)
             p["title"], found = redact(p["title"])
             self.redacted(p, m.author.id, m.id, found)
@@ -471,6 +465,11 @@ class ForumIssues(commands.Cog):
                     raise Pending("GitHub create outcome is uncertain and no matching issue exists yet; "
                                          "automatic re-creation is paused to prevent duplicates (see README)")
             else:
+                # Checked again here: an older post by the same person that failed before its first try
+                # hadn't counted yet when this one was let through. A moderator's fi retry skips it.
+                p["blocked"] = None if p.get("allowed") else await self.too_soon(p, forum)
+                if p["blocked"]:
+                    return await self.refuse(p)
                 await gh.token(repo)  # a failed mint sends no POST, so it must not mark an attempt
                 # Commit the intent before the POST: a crash after GitHub accepts it must never re-send.
                 p["attempted"], p["attempted_at"] = True, time.time()
@@ -672,15 +671,28 @@ class ForumIssues(commands.Cog):
                     pass
             if member is None or int(role) not in [r.id for r in member.roles]:
                 return f"only members with the <@&{role}> role can open issues here"
+        return await self.too_soon(p, forum)
+
+    async def too_soon(self, p: dict, forum: dict) -> Optional[str]:
+        """The cooldown: another post by the same person, sent to GitHub, opened shortly before this one."""
         minutes = forum.get("cooldown", 0)
         if minutes:
             mine = discord.utils.snowflake_time(int(p["thread_id"]))
             for q in (await self.config.guild_from_id(int(p["guild_id"])).posts()).values():
                 # Only posts opened before this one: a later one processed first must not refuse it.
-                if (q.get("creator_id") == str(a.id) and q["thread_id"] != p["thread_id"] and q.get("attempted")
+                if (q.get("creator_id") == p["creator_id"] and q["thread_id"] != p["thread_id"] and q.get("attempted")
                         and mine - timedelta(minutes=minutes) < discord.utils.snowflake_time(int(q["thread_id"])) < mine):
                     return f"you opened another issue less than {minutes} minutes before this one"
         return None
+
+    async def refuse(self, p: dict) -> None:
+        """Gives up on a post a limit refused, saying why unless it's from an ignored user."""
+        if p["blocked"]:
+            await self.notify(p, f"<@{p['creator_id']}> This post wasn't sent to GitHub: {p['blocked']}. "
+                                 "Ask a moderator if it should be; `fi retry` sends it.", True)
+        log.info("not sending forum post %s to GitHub: %s", p["thread_id"], p["blocked"] or "ignored user")
+        p["gave_up"] = True
+        await self.save(p)
 
     def redacted(self, p: dict, author: Any, mid: Any, kinds: List[str]) -> None:
         """Tells the author what was left out of the GitHub copy, since it's still in their message.
@@ -995,7 +1007,7 @@ class ForumIssues(commands.Cog):
                 if c is None:
                     repo, c = old_repo, await gh.find_comment(old_repo, [old_n], marker)
             if c is None:
-                return
+                return await self.release(p, key)  # gone, maybe by a DELETE whose answer was lost
             # The comment may hold a batch: render it again from the messages still there.
             msgs, removed = [], deleted  # removed is key's own delete; a sibling found gone below doesn't skip it
             for i in re.findall(r"discord-message:(\d+)", c["body"].rsplit("\n", 1)[-1]):
@@ -1008,17 +1020,26 @@ class ForumIssues(commands.Cog):
             if deleted:
                 # A new comment for the rest, so the deleted text isn't kept in the old one's history.
                 # Rendered first: if that fails, the old comment stays and the edit is retried.
+                # Held, not queued: the queue would post it before a failed DELETE is retried, and the retry
+                # would post it again. Saved first, so a DELETE whose answer is lost still sends it.
+                held = p.setdefault("held", {})
                 if msgs:
-                    new = await self.relay(gh, p, msgs)
-                    # Queued and saved before the DELETE, so a lost answer can't lose the rest. A retry
-                    # renders again and replaces its copy by the marker line rather than queueing a second.
-                    tail = new.rsplit("\n", 1)[-1]
-                    p["to_github"] = [x for x in p["to_github"] if x.rsplit("\n", 1)[-1] != tail] + [new]
-                    await self.save(p)
+                    held[key] = await self.relay(gh, p, msgs)
+                else:
+                    held.pop(key, None)
+                await self.save(p)
                 await gh.request(repo, "DELETE", f"/issues/comments/{c['id']}")
+                await self.release(p, key)
             else:
                 await gh.request(repo, "PATCH", f"/issues/comments/{c['id']}",
                                  {"body": neutralize(await self.relay(gh, p, msgs))})
+
+    async def release(self, p: dict, key: str) -> None:
+        """Queues the rest of a batch once its old comment is gone."""
+        new = p.get("held", {}).pop(key, None)
+        if new:
+            p["to_github"].append(new)
+            await self.save(p)
 
     async def to_discord(self, p: dict, forum: dict) -> None:
         while p.get("to_mods"):
@@ -1454,6 +1475,7 @@ class ForumIssues(commands.Cog):
                     p.pop(key, None)
                 if p.get("blocked") is not None:
                     p["blocked"] = None  # a moderator letting it through skips the limits
+                p["allowed"] = True  # including the cooldown check again right before the create
         self.enqueue(thread.id)
         await ctx.send(f"Retrying {thread.mention}.")
 
