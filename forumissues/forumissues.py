@@ -51,7 +51,7 @@ REPLY_RE = re.compile(r"<!-- discord-reply:(\d+) -->")
 # A GitHub comment carrying this pings the poster too, e.g. when it asks them to confirm a fix.
 PING_POSTER = "<!-- discord-ping-poster -->"
 # On a line the bot wrote (not one starting with ">"): the Discord author is on the server's fi trust list.
-TRUSTED_MARK = "<!-- discord-trusted -->"
+TRUST_MARK = "<!-- discord-trusted -->"
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
 # A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
@@ -164,8 +164,8 @@ class ForumIssues(commands.Cog):
         self.config = Config.get_conf(self, identifier=0x6F72756D49, force_registration=True)
         self.config.register_global(poll_interval=60, blocked_until=0.0, repos={})
         # forums: {channel_id: {repo, labels, since, scanned, confirm, close_after, relay, agents, mod_channel,
-        # hold_words, cooldown, min_age, role}}; posts: {thread_id: post}; ignored, trusted: [user_id]
-        self.config.register_guild(forums={}, posts={}, ignored=[], trusted=[])
+        # hold_words, cooldown, min_age, role}}; posts: {thread_id: post}; ignored, trust: [user_id]
+        self.config.register_guild(forums={}, posts={}, ignored=[], trust=[])
         self.session: Optional[aiohttp.ClientSession] = None
         self.gh: Optional[GitHubApp] = None
         self.lock = asyncio.Lock()
@@ -213,9 +213,9 @@ class ForumIssues(commands.Cog):
                               else e for e in p.get("to_discord", [])]
                     if queued != p.get("to_discord", []):
                         await posts.set_raw(tid, "to_discord", value=queued)
-                if str(user_id) in data.get("trusted", []):
-                    async with self.config.guild_from_id(gid).trusted() as trusted:
-                        trusted.remove(str(user_id))
+                if str(user_id) in data.get("trust", []):
+                    async with self.config.guild_from_id(gid).trust() as trust:
+                        trust.remove(str(user_id))
 
     # ---- GitHub client -------------------------------------------------------------------
 
@@ -279,7 +279,7 @@ class ForumIssues(commands.Cog):
             forum = await self.watched(thread)
             p = (await self.config.guild(thread.guild).posts()).get(str(thread.id)) if forum else None
             if p and forum.get("confirm") and p["issue_number"] and not p.get("gave_up"):
-                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trusted()):
+                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trust()):
                     msg = "Only the person who opened this post, or a moderator, can mark it resolved."
                 elif p.get("pr") and not force:
                     msg, view = f"A fix for this is still in review: <{pr_url(p)}>\nClose the issue anyway?", self.force_view
@@ -300,7 +300,7 @@ class ForumIssues(commands.Cog):
             p = (await self.config.guild(thread.guild).posts()).get(str(thread.id)) if forum else None
             last = p.get("broken", {}).get(str(interaction.message.id)) if p else None
             if last and p["issue_number"] and not p.get("gave_up"):
-                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trusted()):
+                if not self.may_resolve(p, user, thread, await self.config.guild(thread.guild).trust()):
                     msg = "Only the person who opened this post, or a moderator, can reopen it."
                 elif p.get("broken_used") == last or time.time() - parse_time(last).timestamp() > BROKEN_WINDOW:
                     msg = f"Too late to reopen it from here. Reply in the post or on GitHub: <{p['issue_url']}>"
@@ -1138,7 +1138,7 @@ class ForumIssues(commands.Cog):
         if isinstance(thread, discord.Thread) and last and last > int(p["cursor"]):
             me = self.bot.user
             ignored = await self.config.guild_from_id(int(p["guild_id"])).ignored()
-            trusted = await self.config.guild_from_id(int(p["guild_id"])).trusted()
+            trust = await self.config.guild_from_id(int(p["guild_id"])).trust()
             batch: List[discord.Message] = []
             seen = None
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
@@ -1154,7 +1154,7 @@ class ForumIssues(commands.Cog):
                     if not batch:
                         p["cursor"] = str(m.id)
                     continue
-                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel, trusted)
+                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel, trust)
                 if poster and says_resolved(m.content, me.id):
                     await self.flush(gh, p, batch)
                     if p.get("pr"):
@@ -1192,9 +1192,9 @@ class ForumIssues(commands.Cog):
             await self.save(p)
 
     @staticmethod
-    def may_resolve(p: dict, user: Any, thread: discord.Thread, trusted: List[str]) -> bool:
+    def may_resolve(p: dict, user: Any, thread: discord.Thread, trust: List[str]) -> bool:
         """The poster, someone on the fi trust list, or a moderator who can manage the post."""
-        if str(user.id) in (p["creator_id"], *trusted):
+        if str(user.id) in (p["creator_id"], *trust):
             return True
         return isinstance(user, discord.Member) and thread.permissions_for(user).manage_threads
 
@@ -1459,8 +1459,8 @@ class ForumIssues(commands.Cog):
     async def id_note(self, p: dict, user_id: int) -> str:
         """(ID `n`), saying so when the user is on the fi trust list. Every line of Discord text above it is
         quoted and a file name can't hold "<", so the mark only ever shows on a line the bot wrote."""
-        trusted = str(user_id) in await self.config.guild_from_id(int(p["guild_id"])).trusted()
-        return f"(ID `{user_id}`, trusted {TRUSTED_MARK})" if trusted else f"(ID `{user_id}`)"
+        listed = str(user_id) in await self.config.guild_from_id(int(p["guild_id"])).trust()
+        return f"(ID `{user_id}`, trusted {TRUST_MARK})" if listed else f"(ID `{user_id}`)"
 
     async def sweep(self, gh: GitHubApp, guilds: Dict[int, dict], repos: Optional[set] = None) -> None:
         """Queues issue comments that mention the App for their linked Discord posts. repos limits it."""
@@ -1835,12 +1835,12 @@ class ForumIssues(commands.Cog):
         They can mark posts resolved or still broken like the poster, and what they say reaches GitHub marked
         `<!-- discord-trusted -->`, so an agent can take it as coming from the maintainers."""
         async with self.lock:
-            async with self.config.guild(ctx.guild).trusted() as trusted:
-                if str(user.id) in trusted:
-                    trusted.remove(str(user.id))
+            async with self.config.guild(ctx.guild).trust() as trust:
+                if str(user.id) in trust:
+                    trust.remove(str(user.id))
                     said = f"No longer trusting {user.mention}."
                 else:
-                    trusted.append(str(user.id))
+                    trust.append(str(user.id))
                     said = f"Trusting {user.mention}. Their replies reach GitHub marked as trusted."
         await ctx.send(said, allowed_mentions=discord.AllowedMentions.none())
 
