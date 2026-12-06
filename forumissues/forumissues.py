@@ -1251,8 +1251,18 @@ class ForumIssues(commands.Cog):
             for old_repo, old_n in p.get("followed", []):
                 if c is None:
                     repo, c = old_repo, await gh.find_comment(old_repo, [old_n], marker)
-            if c is None:
-                return await self.release(p, key)  # gone, maybe by a DELETE whose answer was lost
+            if c is None:  # gone, maybe by a DELETE whose answer was lost
+                held = p.get("held", {}).get(key)
+                if held:
+                    # Rendered before the DELETE: render it again, so a message deleted since stays out.
+                    msgs = []
+                    for i in re.findall(r"discord-message:(\d+)", held.rsplit("\n", 1)[-1]):
+                        try:
+                            msgs.append(await thread.fetch_message(int(i)))
+                        except discord.NotFound:
+                            pass
+                    p["held"][key] = await self.relay(gh, p, msgs) if msgs else None
+                return await self.release(p, key)
             # The comment may hold a batch: render it again from the messages still there.
             msgs, removed = [], deleted  # removed is key's own delete; a sibling found gone below doesn't skip it
             for i in re.findall(r"discord-message:(\d+)", c["body"].rsplit("\n", 1)[-1]):
