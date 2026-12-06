@@ -41,6 +41,8 @@ HOLD_WORDS = ["claude", "anthropic"]
 AUTO = ("all", "poster")
 # GitHub accounts whose comments reach Discord. Anyone else on a public repo could phish the server.
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
+# A GitHub comment carrying this never reaches Discord, whoever wrote it and whatever the relay mode.
+SKIP = "<!-- discord-skip -->"
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
 # A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
@@ -770,7 +772,8 @@ class ForumIssues(commands.Cog):
             # Skip the closing comment when the App closed it for the poster: the App only posts relayed Discord text.
             closer = (issue.get("closed_by") or {}).get("login", "").lower()
             own = closer == f"{await gh.app_slug()}[bot]".lower()
-            comment = "" if own else clean(await gh.closing_comment(repo, issue, when))
+            raw = "" if own else await gh.closing_comment(repo, issue, when)
+            comment = "" if SKIP in raw else clean(raw)  # marked for maintainers: the notice goes without it
             if comment and held_word(comment, forum.get("hold_words", HOLD_WORDS)) is not None:
                 self.deliver(p, forum, fit(quote(comment)), "a closing comment", said=comment)  # to the mods only
                 comment = ""
@@ -1457,7 +1460,7 @@ class ForumIssues(commands.Cog):
         login = c["user"]["login"]
         body = c.get("body") or ""
         # The App's own comments carry Discord text and must not echo back.
-        if login.lower() == f"{slug}[bot]".lower():
+        if login.lower() == f"{slug}[bot]".lower() or SKIP in body:
             return False
         every = forum.get("relay") in AUTO
         # On a linked pull request, bots (CI, review tools) only get through by mentioning the App,
@@ -1682,7 +1685,7 @@ class ForumIssues(commands.Cog):
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["agents"] = names
         shown = ", ".join(f"`{a}` as **{md_text(n)}**" if n else f"`{a}`" for a, n in names.items())
-        await ctx.send(f"Comments by {shown} always reach posts in {forum.mention}."
+        await ctx.send(f"Comments by {shown} always reach posts in {forum.mention}, unless they contain `{SKIP}`."
                        if names else f"No agent accounts for {forum.mention}.", allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="modchannel")
