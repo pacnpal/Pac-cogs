@@ -43,6 +43,11 @@ AUTO = ("all", "poster")
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 # Consecutive messages from one person merged into a GitHub comment, at most.
 BATCH = 10
+# A post whose issue has been closed this long stops being polled until its thread or issue sees activity.
+RETIRE_AFTER = 30 * 86400
+RETIRED_RECHECK = 3600  # how often a retired post's issue is read again, for a reopen with no comment
+# Work a post still owes; one with any of it never retires.
+OWED = ("to_github", "to_discord", "to_mods", "offers", "edits", "reopen", "resolve", "waiting", "resolution")
 # Size of a relayed comment's quoted text, at most. GitHub refuses bodies over 65536 characters.
 BODY_MAX = 60000
 
@@ -123,6 +128,7 @@ class ForumIssues(commands.Cog):
         # Threads seen by discovery's archive scan. Archived threads leave the cache, but the scan
         # returns every thread re-archived since the last poll, with its last_message_id.
         self.seen: Dict[int, discord.Thread] = {}
+        self.rechecked = 0.0  # monotonic time retired posts last had their issue read
         specs = (("Resolved", "forumissues:resolve", discord.ButtonStyle.success, self.press_resolve),
                  # Offered instead of Resolved while a fix is still in review.
                  ("Close anyway", "forumissues:force", discord.ButtonStyle.danger,
@@ -357,6 +363,9 @@ class ForumIssues(commands.Cog):
                 self.unbased.clear()
                 for gid, data in guilds.items():
                     await self.step(self.discover(self.bot.get_guild(gid), data), "forum discovery")
+            recheck = discover and time.monotonic() - self.rechecked > RETIRED_RECHECK
+            if recheck:
+                self.rechecked = time.monotonic()
             for data in guilds.values():
                 # Oldest first: a cooldown counts only earlier posts already sent, so a backlog has to run in order.
                 for p in sorted(data["posts"].values(), key=lambda q: int(q["thread_id"])):
@@ -365,6 +374,21 @@ class ForumIssues(commands.Cog):
                     forum = data["forums"].get(p["forum_id"])
                     if forum is None or p.get("gave_up"):
                         continue  # a removed forum is no longer monitored
+                    retired = p.pop("retired", None)
+                    if retired:
+                        # A message the bot missed (it was down, or the event queue was full) unarchives the
+                        # post, which puts it back in the cache with a newer last message than the cursor.
+                        # One archived again since is only in what the archive scan saw.
+                        t = self.bot.get_channel(int(p["thread_id"])) or self.seen.get(int(p["thread_id"]))
+                        missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
+                        # A reopen or a new closure with no comment only shows on the issue, so that's read
+                        # hourly. It's a conditional read, so an unchanged issue costs no rate limit.
+                        # Work saved for it (an edit while the event queue was full) brings it back too.
+                        if (discover and not missed and not any(p.get(k) for k in OWED)
+                                and not (recheck and await self.closure_moved(gh, p, retired))):
+                            p["retired"] = retired
+                            continue
+                        await self.save(p)  # someone wrote in or edited the post: back to polling
                     ok = await self.step(self.process(gh, p, forum), "forum post", p["thread_id"])
                     # Comment sync runs apart from process, so a deleted thread cannot hold back a
                     # resolution notice, and each direction is its own step, so a failing upload or a
@@ -373,12 +397,32 @@ class ForumIssues(commands.Cog):
                         ok &= await self.step(self.scan(gh, p, forum), "Discord mention scan", p["thread_id"])
                         ok &= await self.step(self.to_github(gh, p, forum), "comment sync to GitHub", p["thread_id"])
                         ok &= await self.step(self.to_discord(p, forum), "comment sync to Discord", p["thread_id"])
+                    if p.get("retired") and any(p.get(k) for k in OWED):
+                        del p["retired"]  # the sync above queued work that hasn't gone out: keep polling for it
+                        await self.save(p)
                     if discover:  # counts polls, not the event cycles a mention queues
                         await self.count_failure(p, ok)
             # Sweep after the posts, so an issue recovered from a lost create response is mapped
             # before the comment cursor passes its comments.
             if discover:
                 await self.sweep(gh, guilds)
+
+    async def closure_moved(self, gh: GitHubApp, p: dict, retired: Any) -> bool:
+        """Whether a retired post's issue was reopened, closed again or moved. A failed read says no, except a
+        gone issue, which wakes the post so its failures count toward giving up."""
+        try:
+            issue = await gh.issue(p["repo"], p["issue_number"])
+        except GitHubError as e:
+            if e.status in (404, 410):
+                return True
+            log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
+            return False
+        except Exception:  # noqa: BLE001 - logged and retried at the next recheck
+            log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
+            return False
+        # A transfer or a repo rename shows as a new identity, which process() follows.
+        moved = issue["repository_url"].split("/repos/", 1)[1]
+        return issue.get("closed_at") != retired or (moved.lower(), issue["number"]) != (p["repo"].lower(), p["issue_number"])
 
     async def count_failure(self, p: dict, ok: bool) -> None:
         if ok and not p.get("failures"):
@@ -617,6 +661,10 @@ class ForumIssues(commands.Cog):
         elif w and (w.get("closing") or is_open):
             await self.nudge(gh, p, forum, w, issue)
         if not fresh:
+            if not is_open and closed_at and time.time() - parse_time(closed_at).timestamp() > RETIRE_AFTER \
+                    and not any(p.get(k) for k in OWED):
+                p["retired"] = closed_at  # the closure it retired on; any other means the issue moved
+                await self.save(p)
             return
         p.pop("waiting", None)
         if forum.get("confirm") and by_commit:
@@ -1195,6 +1243,7 @@ class ForumIssues(commands.Cog):
             shared = sum(number in p.get("prs", []) for p, _ in posts) > 1
             for p, forum in posts:
                 if self.from_github(slug, p, forum, c, ping=not shared):
+                    p.pop("retired", None)  # a new comment on an old issue brings its post back
                     await self.save(p)
             state["cursor"], state["since"] = c["id"], created.timestamp()
         await self.config.repos.set_raw(repo, value=state)
