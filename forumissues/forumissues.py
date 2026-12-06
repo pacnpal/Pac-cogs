@@ -801,8 +801,9 @@ class ForumIssues(commands.Cog):
         p["followed"] += [[p["repo"], x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
         p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0,
                  issue_state=issue_state(target))  # the original's, so this pass tags it right
-        # The confirm wait and reopen notes belong to the old issue; left on, the timeout would close the original.
-        for k in ("waiting", "reopening", "reopen_note"):
+        # The confirm wait, reopen notes and pending close or reopen requests belong to the old issue; left on,
+        # they'd close or reopen the original.
+        for k in ("waiting", "reopening", "reopen_note", "resolve", "reopen", "offers"):
             p.pop(k, None)
         # The original's PRs start here, before the sweep moves the cursor past replies made since.
         await self.baseline(gh, p)
