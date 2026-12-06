@@ -813,7 +813,9 @@ class ForumIssues(commands.Cog):
         hidden marker that says where the file is, for tools reading the issue. Also returns what was redacted."""
         body, kinds = "", []
         for a in files:
-            name = md_text(a.filename)
+            fname, found = redact(a.filename)  # a name ends up in the body, the branch path and the asset name
+            kinds += found
+            name = md_text(fname)
             image = (a.content_type or "").startswith("image/")
             small = a.size <= MAX_ATTACHMENT_BYTES
             branch = False
@@ -835,12 +837,12 @@ class ForumIssues(commands.Cog):
                     data, kinds = cleaned.encode(enc), kinds + found
                 branch = image or bool(found) or not binary
             if branch:
-                path = f"{p['thread_id']}/{a.id}-{safe_filename(a.filename)}"
+                path = f"{p['thread_id']}/{a.id}-{safe_filename(fname)}"
                 link = await gh.upload(p["repo"], path, data)
                 body += f"\n\nAttachment: {'!' if image else ''}[{name}]({link}) <!-- discord-attachment:branch:{path} -->"
             elif small:  # only scanned files are copied
                 # GitHub renames an asset with a trailing period, and a retry then can't find it by name.
-                asset = f"{p['thread_id']}-{a.id}-{safe_filename(a.filename)}".rstrip(".")
+                asset = f"{p['thread_id']}-{a.id}-{safe_filename(fname)}".rstrip(".")
                 # the bytes already read for the scan, so the file isn't downloaded twice
                 link, tag = await gh.upload_asset(p["repo"], asset, len(data), a.content_type or "", data)
                 body += f"\n\nAttachment: [{name}]({link}) <!-- discord-attachment:release:{tag}/{asset} -->"
