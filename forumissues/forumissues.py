@@ -1182,6 +1182,9 @@ class ForumIssues(commands.Cog):
         url, token = tokens.get("fire_url"), tokens.get("fire_token")
         if not url or not token or url == "off":  # Red's set api can't drop one key, so "off" turns it off
             return
+        if self.session is None or self.session.closed:
+            # ponytail: unloading mid-batch; those replies are on GitHub but start no run.
+            return log.warning("Not starting the routine: the cog is unloading")
         if not url.startswith("https://"):
             return log.warning("fire_url must be an HTTPS URL; not starting the routine")
         headers = {"Authorization": f"Bearer {token}", "anthropic-beta": FIRE_BETA,
