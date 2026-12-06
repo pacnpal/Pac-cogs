@@ -772,7 +772,8 @@ class ForumIssues(commands.Cog):
             # Skip the closing comment when the App closed it for the poster: the App only posts relayed Discord text.
             closer = (issue.get("closed_by") or {}).get("login", "").lower()
             own = closer == f"{await gh.app_slug()}[bot]".lower()
-            comment = "" if own else clean(await gh.closing_comment(repo, issue, when))
+            raw = "" if own else await gh.closing_comment(repo, issue, when)
+            comment = "" if SKIP in raw else clean(raw)  # marked for maintainers: the notice goes without it
             if comment and held_word(comment, forum.get("hold_words", HOLD_WORDS)) is not None:
                 self.deliver(p, forum, fit(quote(comment)), "a closing comment", said=comment)  # to the mods only
                 comment = ""
