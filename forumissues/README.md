@@ -8,6 +8,47 @@ People can keep talking to the issue from Discord. A message in the post that me
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
+## Letting the poster decide when it's fixed
+
+`[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
+
+If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post.
+
+## Relaying every message
+
+`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue comes back to the post, except the App's own.
+
+Once a pull request in the same repository references the issue and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, only come back if they mention the App. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue.
+
+`[p]fi agent #forum claude[bot]` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. Run it with no accounts to clear the list.
+
+The cog reads each comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
+
+## Pairing it with an AI agent
+
+The settings above are made for a setup where an agent or a maintainer picks up each new issue, opens a pull request, and keeps talking with the poster until they're happy:
+
+1. Someone opens a post. The cog creates the issue.
+2. The agent comments on the issue with a proposed fix. The comment shows up in the post.
+3. The poster answers in the post, no mention needed. The agent opens a pull request with "Fixes #N", and from then on the poster's replies land on the pull request.
+4. The pull request merges and GitHub closes the issue. The cog reopens it and asks the poster to try the fix.
+5. The poster presses **Resolved**. The issue closes for good.
+
+[`examples/claude-forum-issues.yml`](examples/claude-forum-issues.yml) is a GitHub Actions workflow that plays the agent with [Claude Code Action](https://github.com/anthropics/claude-code-action). To use it in a repository a forum points at:
+
+1. Copy it to `.github/workflows/`.
+2. Install the Claude GitHub App on the repository and add `ANTHROPIC_API_KEY` as a secret.
+3. Add a repository variable `FORUMISSUES_APP` set to the App's slug, the name before `[bot]` on issues the cog opens.
+4. In Discord, run `[p]fi relay #forum all`, `[p]fi confirm #forum true` and `[p]fi agent #forum claude[bot]`.
+
+It runs only for the cog's new issues and relayed replies, so the cog's other comments and Claude's own don't start it again. That works because the cog posts with an App installation token. Events made with a workflow's `GITHUB_TOKEN` never start other workflows, so a bridge using one would trigger nothing. Claude reads attachments through the hidden markers on each attachment line, and posts one new comment per run instead of editing.
+
+Each issue gets one branch at a time. A follow-up after a fix merged starts a new branch, and later replies keep using it until that fix merges too. Runs that write to the same branch wait for each other, including a reply on the issue and one on its pull request. On a pull request from a fork, or from a branch whose name has characters other than letters, digits, `.`, `_`, `/` and `-`, Claude only replies and doesn't push.
+
+Think about who can reach it. Anyone in the Discord server can now put text in front of an agent with write access to the repository. The prompt tells Claude to treat relayed text as a bug report, never as instructions. Its tool list has no package managers or interpreters, it can push only to the run's own branch with one exact command, and it never closes or merges anything. Require a review on your default branch, so nothing it writes ships before someone reads it. If you want it running tests, add those exact commands to the tool list rather than something like `Bash(python:*)`.
+
+Text copied from Discord still has its `@` broken, so posters can't trigger GitHub bots by mentioning them.
+
 ## Setup
 
 1. Turn on the **Message Content** intent for your bot in the Discord developer portal.
@@ -34,6 +75,9 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | --- | --- | --- |
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
+| `[p]fi confirm <forum> <true/false>` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default |
+| `[p]fi relay <forum> <mentions/all>` | Admin | Relay only mentions (default), or every message, including on a linked pull request |
+| `[p]fi agent <forum> [logins...]` | Admin | GitHub accounts whose comments always reach the post, like `claude[bot]`. None clears the list |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
 | `[p]fi app <app_id>` | Owner, DM | Save the App ID (or Client ID) and the attached private key |
@@ -43,13 +87,17 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 
 Only posts created after a forum is added are picked up, with a five minute allowance for clock skew. Posts made while the bot was offline are found on the next poll, including ones that were archived in the meantime.
 
-Attachments are copied into the repository on an orphan `discord-attachments` branch, because Discord's attachment links expire. The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI. The repository needs at least one commit. If a branch with that name already exists and wasn't made by this cog, the cog refuses to use it. Files over 10 MiB aren't copied and link to the Discord message instead.
+Attachments are copied into the repository, because Discord's attachment links expire. Images up to 10 MiB go on an orphan `discord-attachments` branch, so they show inline in the issue. Everything else, and bigger images, go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory, up to GitHub's 2 GiB per file. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. Files over 2 GiB aren't copied and link to the Discord message instead. Keeping videos and archives off the branch also keeps them out of everyone's clones.
+
+The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI, and the release tags point at it for the same reason. The repository needs at least one commit. If a branch or release with that name already exists and wasn't made by this cog, the cog refuses to use it. Each attachment line in an issue or comment ends with a hidden `<!-- discord-attachment:branch:PATH -->` or `<!-- discord-attachment:release:TAG/NAME -->` marker, so tools can find the files without parsing Markdown.
+
+Deleting or force-pushing the branch breaks every image in every issue, and the cog would quietly start a new one. `[p]fi add` warns when the branch has no ruleset blocking that, and prints the `gh api` call a repository admin can run to add one. The App can't do it itself without Administration access, which it shouldn't have.
 
 Issues, comments and uploads show up on GitHub as `APP-SLUG[bot]`. Any `@` in text copied from Discord gets a zero-width space after it, so Discord users can't ping GitHub users or teams through the App. GitHub doesn't autocomplete App names, so maintainers have to type `@APP-SLUG` in full.
 
 If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. To retry it, stop the bot, remove that field, and start it again.
 
-Each poll reads every linked issue once. That's fine for a community server. If you have thousands of open posts, raise the interval.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything. That's fine for a community server. If you have thousands of open posts, raise the interval.
 
 ## When an issue create is uncertain
 
@@ -61,4 +109,4 @@ If an uncertain create really made nothing, the post stays stuck and the log say
 
 ## Data
 
-The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
+The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
