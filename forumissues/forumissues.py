@@ -1685,7 +1685,7 @@ class ForumIssues(commands.Cog):
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["agents"] = names
         shown = ", ".join(f"`{a}` as **{md_text(n)}**" if n else f"`{a}`" for a, n in names.items())
-        await ctx.send(f"Comments by {shown} always reach posts in {forum.mention}."
+        await ctx.send(f"Comments by {shown} always reach posts in {forum.mention}, unless they contain `{SKIP}`."
                        if names else f"No agent accounts for {forum.mention}.", allowed_mentions=discord.AllowedMentions.none())
 
     @fi.command(name="modchannel")
