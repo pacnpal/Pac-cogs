@@ -197,11 +197,13 @@ class GitHubApp:
                     return None
                 out = await r.json(content_type=None)
                 if key and r.headers.get("ETag"):
+                    # aiohttp keeps the body, so this doesn't read it again. It can still suspend, so it runs
+                    # before the uncache: an overlapping GET's store in between would go uncounted.
+                    size = len(await r.read())
                     self._uncache(key)
                     # ponytail: copies on store and hit, since callers may change what they get. Drop the
                     # copies if a profile shows them; it means every caller treating responses as read-only.
-                    size = len(await r.read())  # aiohttp keeps the body, so this doesn't read it again
-                    self._etags[key] = (r.headers["ETag"], copy.deepcopy(out), size)
+                    self._etags[key] =(r.headers["ETag"], copy.deepcopy(out), size)
                     self._cache_bytes += size
                     # The wire size stands in for memory, which runs a few times higher once parsed.
                     # Evicts at random. Every poll reads the same keys in the same order, so past the cap, oldest
