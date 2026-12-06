@@ -1031,9 +1031,11 @@ class ForumIssues(commands.Cog):
                     deleted = True
             if deleted:
                 # A new comment for the rest, so the deleted text isn't kept in the old one's history.
+                # Rendered first: if that fails, the old comment stays and the edit is retried.
+                new = await self.relay(gh, p, msgs) if msgs else None
                 await gh.request(repo, "DELETE", f"/issues/comments/{c['id']}")
-                if msgs:
-                    p["to_github"].append(await self.relay(gh, p, msgs))
+                if new is not None:
+                    p["to_github"].append(new)
             else:
                 await gh.request(repo, "PATCH", f"/issues/comments/{c['id']}",
                                  {"body": neutralize(await self.relay(gh, p, msgs))})
