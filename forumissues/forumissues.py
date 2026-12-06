@@ -354,7 +354,8 @@ class ForumIssues(commands.Cog):
             if recheck:
                 self.rechecked = time.monotonic()
             for data in guilds.values():
-                for p in data["posts"].values():
+                # Oldest first: a cooldown counts only earlier posts already sent, so a backlog has to run in order.
+                for p in sorted(data["posts"].values(), key=lambda q: int(q["thread_id"])):
                     if not discover and p["thread_id"] != str(thread_id):
                         continue  # an event cycle handles only its own post; polling covers the rest
                     forum = data["forums"].get(p["forum_id"])
@@ -1032,10 +1033,14 @@ class ForumIssues(commands.Cog):
             if deleted:
                 # A new comment for the rest, so the deleted text isn't kept in the old one's history.
                 # Rendered first: if that fails, the old comment stays and the edit is retried.
-                new = await self.relay(gh, p, msgs) if msgs else None
+                if msgs:
+                    new = await self.relay(gh, p, msgs)
+                    # Queued and saved before the DELETE, so a lost answer can't lose the rest. A retry
+                    # renders again and replaces its copy by the marker line rather than queueing a second.
+                    tail = new.rsplit("\n", 1)[-1]
+                    p["to_github"] = [x for x in p["to_github"] if x.rsplit("\n", 1)[-1] != tail] + [new]
+                    await self.save(p)
                 await gh.request(repo, "DELETE", f"/issues/comments/{c['id']}")
-                if new is not None:
-                    p["to_github"].append(new)
             else:
                 await gh.request(repo, "PATCH", f"/issues/comments/{c['id']}",
                                  {"body": neutralize(await self.relay(gh, p, msgs))})
