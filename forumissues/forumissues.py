@@ -1330,7 +1330,9 @@ class ForumIssues(commands.Cog):
         if gh.skew is None:
             await gh.token(p["repo"])  # a fresh client has no offset yet: any response sets it, or this raises
         state = (await self.config.repos()).get(p["repo"])
-        if state is None:  # a repo nothing watched yet (a transferred issue's): its first sweep starts here
+        if state is None:
+            # A repo nothing watched yet (a transferred issue's, a followed original's, a linked one's): its
+            # first sweep starts here, so replies made before it aren't skipped.
             state = {"cursor": 0, "since": time.time()}
             await self.config.repos.set_raw(p["repo"], value=state)
         # ponytail: a missing Date header leaves skew None and falls back to the host clock; GitHub always sends one
@@ -1838,9 +1840,7 @@ class ForumIssues(commands.Cog):
             other = self.follower(await self.config.all_guilds(), p["repo"], p["issue_number"], str(thread.id))
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
-            async with self.config.repos() as repos:
-                repos.setdefault(p["repo"], {"cursor": 0, "since": time.time()})  # as fi add, so the first sweep misses nothing
-            await self.baseline(gh, p)  # a linked PR's comments from before now stay out
+            await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
         await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>.")
