@@ -1674,28 +1674,45 @@ class ForumIssues(commands.Cog):
     async def fi_retry(self, ctx: commands.Context, thread: discord.Thread) -> None:
         """Try a post again: one the cog gave up on, one a limit refused, or one stuck after an uncertain create."""
         async with self.lock:
+            p = (await self.config.guild(ctx.guild).posts()).get(str(thread.id))
+        if p is None:
+            return await ctx.send("That post isn't tracked. `fi link` attaches it to an issue.")
+        scanned = p["attempted"] and not p["issue_number"]
+        if scanned:
+            gh = await self.github()
+            if gh is None:
+                return await ctx.send("The GitHub App isn't set up.")
+            try:  # pages every issue on a big repo, so outside the lock
+                issue = await gh.find_marked(p["repo"], issue_marker(p))
+            except GitHubError as e:
+                return await ctx.send(f"Couldn't check GitHub, so nothing changed: {e}")
+        async with self.lock:
+            every = await self.config.all_guilds()
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts.get(str(thread.id))
                 if p is None:
-                    return await ctx.send("That post isn't tracked. `fi link` attaches it to an issue.")
-                if p["attempted"] and not p["issue_number"]:
-                    gh = await self.github()
-                    if gh is None:
-                        return await ctx.send("The GitHub App isn't set up.")
-                    try:
-                        issue = await gh.find_marked(p["repo"], issue_marker(p))
-                    except GitHubError as e:
-                        return await ctx.send(f"Couldn't check GitHub, so nothing changed: {e}")
+                    return await ctx.send("That post isn't tracked any more.")
+                if scanned and p["attempted"] and not p["issue_number"]:  # unchanged while we looked
                     if issue:
                         p["issue_number"], p["issue_url"] = issue["number"], issue["html_url"]
                     else:
                         p["attempted"] = False  # checked: no issue carries the marker, so creating one is safe
+                other = p["issue_number"] and self.follower(every, p["repo"], p["issue_number"], str(thread.id))
+                if other:
+                    return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
                 for key in ("gave_up", "failures", "retired"):
                     p.pop(key, None)
                 if p.get("blocked") is not None:
                     p["blocked"] = None  # a moderator letting it through skips the limits
         self.enqueue(thread.id)
         await ctx.send(f"Retrying {thread.mention}.")
+
+    @staticmethod
+    def follower(every: dict, repo: str, number: int, thread_id: str) -> Optional[str]:
+        """Another live post, in any server, that follows this issue: the sweep relays its comments to each one."""
+        return next((t for g in every.values() for t, q in g.get("posts", {}).items()
+                     if t != thread_id and not q.get("gave_up") and q.get("repo", "").lower() == repo.lower()
+                     and q.get("issue_number") == number), None)
 
     @fi.command(name="link")
     @commands.guild_only()
@@ -1732,10 +1749,7 @@ class ForumIssues(commands.Cog):
             posts = await self.config.guild(ctx.guild).posts()
             if str(thread.id) in posts:
                 return await ctx.send("That post is already tracked. Use `fi unlink` first, or `fi retry` to resume it.")
-            # Every server's posts: the sweep relays a repo's comments to all of them.
-            every = [(t, q) for g in (await self.config.all_guilds()).values() for t, q in g.get("posts", {}).items()]
-            other = next((t for t, q in every if q.get("repo", "").lower() == p["repo"].lower()
-                          and q.get("issue_number") == p["issue_number"]), None)
+            other = self.follower(await self.config.all_guilds(), p["repo"], p["issue_number"], str(thread.id))
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             await self.baseline(gh, p)  # a linked PR's comments from before now stay out

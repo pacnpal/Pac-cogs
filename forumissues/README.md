@@ -131,7 +131,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi statustags <forum> <true/false>` | Admin | Keep a status tag on each post. Off by default |
 | `[p]fi testhint <forum> [text]` | Admin | A line on the merge notice saying how to get the fix. No text removes it |
 | `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue. Takes the issue URL too |
-| `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue |
+| `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue, which can then be linked to another post |
 | `[p]fi retry <post>` | Admin | Try a post again after the cog gave up, a limit refused it, or an issue create was uncertain |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
