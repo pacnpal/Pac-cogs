@@ -1,4 +1,5 @@
 """Pure text helpers for ForumIssues. No Red imports, so `python text.py` runs the self-check."""
+import codecs
 import re
 
 DISCORD_LIMIT = 2000
@@ -50,6 +51,38 @@ def clean(text: str) -> str:
     text = re.sub(r"</?details[^>]*>", "", text, flags=re.I)
     text = re.sub(r"!\[([^\]]*)\]\((\S+?)\)", lambda m: f"{m.group(1) or 'image'}: <{m.group(2)}>", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+# Credentials people paste with tracebacks and configs. Order matters: specific prefixes first.
+SECRETS = [
+    ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})\b")),
+    ("Discord bot token", re.compile(r"\b[MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40}\b")),
+    ("AWS access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}")),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
+]
+
+
+# Named by byte order: the text keeps the BOM as U+FEFF, so encoding it back writes the same BOM in the same order.
+_BOMS = ((codecs.BOM_UTF32_LE, "utf-32-le"), (codecs.BOM_UTF32_BE, "utf-32-be"), (codecs.BOM_UTF16_LE, "utf-16-le"),
+         (codecs.BOM_UTF16_BE, "utf-16-be"), (codecs.BOM_UTF8, "utf-8-sig"))
+
+
+def decode(data: bytes) -> "tuple[str, str]":
+    """A file's text and the encoding to write it back in: what its byte order mark says, else UTF-8.
+    ponytail: UTF-16 without a BOM reads as UTF-8 with NULs between letters, so a token in it isn't found."""
+    enc = next((e for bom, e in _BOMS if data.startswith(bom)), "utf-8")
+    return data.decode(enc, "replace"), enc
+
+
+def redact(text: str) -> "tuple[str, list[str]]":
+    """text with credentials replaced by [redacted], and the kinds found."""
+    found = []
+    for kind, pattern in SECRETS:
+        text, n = pattern.subn("[redacted]", text)
+        if n:
+            found.append(kind)
+    return text, found
 
 
 def held_word(text: str, words: "list[str]") -> "str | None":
@@ -149,6 +182,11 @@ if __name__ == "__main__":
     assert clean(human) == human
     assert held_word("**claude[bot]** said", ["claude"]) == "claude" and held_word("claudette", ["claude"]) is None
     assert held_word("ran claude-code", ["claude"]) == "claude"
+    fake_bot = "M" + "T" * 25 + ".Gabcde." + "x" * 38
+    out, kinds = redact(f"token={fake_bot} gh=ghp_{'a' * 36} aws AKIA{'B' * 16} key sk-ant-{'c' * 30} ok")
+    assert out == "token=[redacted] gh=[redacted] aws [redacted] key [redacted] ok", out
+    assert kinds == ["GitHub token", "Discord bot token", "AWS access key", "API key"], kinds
+    assert redact("just a normal message.with.dots") == ("just a normal message.with.dots", [])
     assert held_word("use c++ now", ["c++"]) == "c++" and held_word("c++x", ["c++"]) is None
     assert held_word("Asked _Claude_ and __anthropic__", ["claude"]) == "claude"
     for pad in range(4):  # every place the cut can land on a "> x" line, right after its newline included
@@ -156,4 +194,11 @@ if __name__ == "__main__":
         assert cut.endswith("…\n> ```\n-# hint"), (pad, cut[-30:])
     assert clean("a<!-- m -->\n<details><summary>Why</summary>\nb</details>\n![s](https://x/y.png)") == \
         "a\n**Why**\nb\ns: <https://x/y.png>"
+    token = "ghp_" + "a" * 36
+    for enc in ("utf-16", "utf-16-be", "utf-32", "utf-8-sig"):
+        raw = (codecs.BOM_UTF16_BE if enc == "utf-16-be" else b"") + ("k=" + token).encode(enc)
+        text, back = decode(raw)
+        assert redact(text)[1] == ["GitHub token"] and decode(redact(text)[0].encode(back))[0].lstrip("\ufeff") == "k=[redacted]", enc
+        assert redact(text)[0].encode(back)[:4] == raw[:4], enc  # same BOM, same byte order
+    assert decode(b"plain")[1] == "utf-8"
     print("ok")
