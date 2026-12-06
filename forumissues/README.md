@@ -12,7 +12,7 @@ When the issue is closed as completed, the cog tells the poster in the post. If 
 
 `[p]fi confirm #forum true` makes issues from that forum wait for the poster. The "issue created" message gets a **Resolved** button. Pressing it, or sending `@bot resolved` in the post, closes the issue on GitHub as completed with a comment saying who confirmed it, and the usual resolved notice follows. In a forum set to relay `poster` or `all`, a plain `resolved` from the poster works too. A moderator with Manage Threads in the post can do the same. Anyone else pressing the button is told no, and their `@bot resolved` is relayed as a normal comment.
 
-When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. In a forum set to relay `poster` or `all`, where the cog follows linked pull requests, pressing **Resolved** while a pull request that fixes the issue is still open asks first, with a **Close anyway** button.
+When the poster writes something that sounds like it's fixed but isn't exactly `resolved`, like "works now, thanks!", it's relayed as usual and the bot asks whether to close the issue, with the button. If a pull request that fixes the issue is still open, pressing **Resolved** asks first, with a **Close anyway** button.
 
 If a merged pull request closes the issue through "fixes #N", the cog reopens it, comments on the issue saying why, and asks the poster in the post to try the fix, with the button again. A maintainer closing the issue by hand still counts, and so does closing it as not planned. If the poster confirms after someone else already closed the issue, the cog leaves it as is and says so in the post. The Resolved buttons are taken off while the issue is closed and come back if it reopens.
 
@@ -28,7 +28,7 @@ The resolved notice carries a **Still broken** button. For 14 days after the clo
 
 - **Open**: the issue is open.
 - **Needs info**: the issue has a label like "needs info", "needs more info", "more info needed" or "waiting for info".
-- **Fix in progress**: a pull request that fixes it is open. The cog only follows pull requests in forums set to relay `poster` or `all`.
+- **Fix in progress**: a pull request that fixes it is open. The cog follows pull requests in forums set to relay `poster` or `all`, with confirm on or agents listed.
 - **Fix ready, please test**: a fix merged and the cog is waiting on the poster.
 - **Resolved**: closed as completed.
 - **Won't fix**: closed any other way.
@@ -158,7 +158,7 @@ If a post's Discord thread or GitHub issue is deleted, the cog retries for five 
 
 A post with activity in the last 10 minutes is polled every 10 seconds on top of the normal poll, along with GitHub comments for its repository, so a back and forth with an agent feels live. With conditional reads those extra polls cost close to nothing.
 
-Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all` or with a linked pull request, and of each newly closed issue in a forum with confirm or a test line. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message in the post, an edit to a message the cog copied, or a new comment the cog relays brings it back. That includes a message sent while the bot was offline: it unarchives the post, and the next poll sees it. The cog also reads each retired post's issue once an hour, so reopening, closing or transferring it without a comment brings the post back within the hour.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all`, with confirm on or agents listed, or with a linked pull request, and of each newly closed issue in a forum with confirm or a test line. Those reads send the ETag from the last answer, and GitHub replies 304 when nothing changed, which doesn't count against the App's rate limit. A post whose issue has been closed for 30 days, with nothing left to send, stops being read at all. A new message in the post, an edit to a message the cog copied, or a new comment the cog relays brings it back. That includes a message sent while the bot was offline: it unarchives the post, and the next poll sees it. The cog also reads each retired post's issue once an hour, so reopening, closing or transferring it without a comment brings the post back within the hour.
 
 ## When an issue create is uncertain
 
