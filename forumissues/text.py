@@ -56,7 +56,8 @@ def held_word(text: str, words: "list[str]") -> "str | None":
     """The first of words that text contains as a whole word, any case."""
     for w in words:
         # Lookarounds, not \b: \b needs a word character at the edge, so "c++" could never match.
-        if re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.I):
+        # [^\W_] is \w without "_", so Markdown emphasis like _claude_ still counts as an edge.
+        if re.search(rf"(?<![^\W_]){re.escape(w)}(?![^\W_])", text, re.I):
             return w
     return None
 
@@ -145,6 +146,7 @@ if __name__ == "__main__":
     assert held_word("**claude[bot]** said", ["claude"]) == "claude" and held_word("claudette", ["claude"]) is None
     assert held_word("ran claude-code", ["claude"]) == "claude"
     assert held_word("use c++ now", ["c++"]) == "c++" and held_word("c++x", ["c++"]) is None
+    assert held_word("Asked _Claude_ and __anthropic__", ["claude"]) == "claude"
     for pad in range(4):  # every place the cut can land on a "> x" line, right after its newline included
         cut = fit(quote("```\n" + "a" * pad + "\n" + "x\n" * 1500), "\n-# hint")
         assert cut.endswith("…\n> ```\n-# hint"), (pad, cut[-30:])
