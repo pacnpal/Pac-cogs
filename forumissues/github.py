@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import email.utils
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
@@ -38,6 +39,7 @@ _HINTS = {
     401: "check the GitHub App ID and private key",
     403: "check the App's Issues and Contents write permissions and rate limits",
     404: "check the repository name and that the GitHub App is installed on it",
+    301: "the issue or repository moved",
     409: "the repository is empty; push an initial commit so attachments can be stored",
     410: "check repository Issues are enabled",
     422: "check configured labels and issue validation limits",
@@ -46,10 +48,12 @@ _HINTS = {
 
 
 class GitHubError(Exception):
-    """status 0: sent, outcome unknown. -1: never sent. Otherwise the HTTP status."""
+    """status 0: sent, outcome unknown. -1: never sent. Otherwise the HTTP status.
+    location: where a 301 points, for a transferred issue or a renamed repository."""
 
-    def __init__(self, status: int, detail: str = ""):
+    def __init__(self, status: int, detail: str = "", location: str = ""):
         self.status = status
+        self.location = location
         hint = _HINTS.get(status, "request failed; retrying on the next poll")
         super().__init__(detail or (f"GitHub HTTP {status}: {hint}" if status > 0 else f"GitHub {hint}"))
 
@@ -78,19 +82,34 @@ def load_key(text: str) -> rsa.RSAPrivateKey:
     return key
 
 
+def neutralize(text: str) -> str:
+    """Break GitHub @mention and #N reference syntax in copied Discord text, so it never pings
+    anyone or puts a cross-reference on some other issue's timeline. URL anchors stay intact."""
+    return re.sub(r"(?<![\w/&#])#(?=\d)", "#\u200b", text.replace("@", "@\u200b"))
+
+
 def valid_url(url: Any) -> bool:
     return isinstance(url, str) and url.startswith("https://") and "@" not in url.split("/")[2]
 
 
-def linked(events: List[dict], repo: str) -> Tuple[Dict[int, bool], bool]:
-    """From an issue's timeline: {number: is_open} for pull requests in repo that reference it, and
-    whether its latest close came from a commit or merged PR using "fixes #N" syntax."""
+def closes(text: str, repo: str, number: int) -> bool:
+    """Whether text uses one of GitHub's closing keywords on this issue: "fixes #N", "closes owner/repo#N"
+    or a full issue link."""
+    target = rf"(?:#|{re.escape(repo)}#|https?://\S+?/{re.escape(repo)}/issues/){number}(?!\d)"
+    return re.search(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+{target}", text or "", re.I) is not None
+
+
+def linked(events: List[dict], repo: str, number: int) -> Tuple[Dict[int, bool], bool]:
+    """From an issue's timeline: {number: is_open} for pull requests in repo that say they fix it, and
+    whether its latest close came from a commit or merged PR using "fixes #N" syntax. A PR that only
+    mentions the issue ("related to #N") doesn't count, so it can't take over the conversation."""
     prs: Dict[int, bool] = {}
     by_commit = False
     for e in events:
         if e.get("event") == "cross-referenced":
             src = (e.get("source") or {}).get("issue") or {}
-            if "pull_request" in src and f"/{repo.lower()}/pull/" in (src.get("html_url") or "").lower():
+            if "pull_request" in src and f"/{repo.lower()}/pull/" in (src.get("html_url") or "").lower() \
+                    and closes(f"{src.get('title') or ''}\n{src.get('body') or ''}", repo, number):
                 prs[int(src["number"])] = src.get("state") == "open"
         elif e.get("event") == "closed":
             by_commit = bool(e.get("commit_id"))
@@ -154,7 +173,7 @@ class GitHubApp:
                         limited = "rate limit" in (await r.text(errors="replace")).lower()
                     if r.status == 429 or r.status >= 500 or (r.status == 403 and limited):
                         self._backoff(r.headers)
-                    raise GitHubError(r.status)
+                    raise GitHubError(r.status, location=r.headers.get("Location", "") if r.status in (301, 308) else "")
                 if r.status == 204:
                     return None
                 return await r.json(content_type=None)
@@ -244,10 +263,63 @@ class GitHubApp:
         return found
 
     async def issue(self, repo: str, number: int) -> dict:
-        issue = await self.request(repo, "GET", f"/issues/{number}")
-        if issue.get("number") != number or not valid_url(issue.get("html_url")):
+        """The issue, followed to wherever it went if it was transferred or its repository renamed.
+        A moved issue's repository_url and number differ from what was asked for."""
+        try:
+            issue = await self.request(repo, "GET", f"/issues/{number}")
+        except GitHubError as e:
+            if e.status not in (301, 308):
+                raise
+            issue = await self.moved(repo, f"/repos/{repo}/issues/{number}")
+        if int(issue.get("number") or 0) <= 0 or not valid_url(issue.get("html_url")) \
+                or "/repos/" not in (issue.get("repository_url") or ""):
             raise GitHubError(0, "GitHub returned an invalid issue")
         return issue
+
+    async def _follow(self, path: str, bearer: str) -> Any:
+        """GET, following up to three redirects that stay on this GitHub's API host."""
+        url = self.base + path
+        for _ in range(3):
+            try:
+                return await self._do("GET", "", bearer, url=url)
+            except GitHubError as e:
+                if not e.location:
+                    raise
+                if urlsplit(e.location).scheme != "https" or urlsplit(e.location).netloc != urlsplit(self.base).netloc:
+                    raise GitHubError(301, "GitHub redirected off its API host; not following") from None
+                url = e.location
+        raise GitHubError(301, "GitHub redirected too many times")
+
+    async def moved(self, repo: str, path: str) -> Any:
+        """Reads path after repo was renamed or the issue transferred within the same installation. The
+        per-repo token can't reach another repository, so this mints a one-off one for the installation."""
+        bearer = self._jwt()
+        inst = await self._follow(f"/repos/{repo}/installation", bearer)
+        t = await self._do("POST", f"/app/installations/{int(inst['id'])}/access_tokens", bearer)
+        if not t or not t.get("token"):
+            raise GitHubError(0, "GitHub returned no installation token")
+        return await self._follow(path, t["token"])
+
+    async def renamed(self, repo: str) -> bool:
+        """True when repo now redirects, which a rename does and an issue transfer doesn't."""
+        try:
+            await self.request(repo, "GET", "")
+        except GitHubError as e:
+            if e.status in (301, 308):
+                return True
+            raise
+        return False
+
+    async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[int]:
+        """The ID of the App's own comment on any of these issues or PRs whose last line is marker.
+        Markers are public, so anyone could copy one onto a comment to have edits and deletes go there."""
+        me = f"{await self.app_slug()}[bot]".lower()
+        for n in numbers:
+            async for page in self.pages(repo, f"/issues/{n}/comments"):
+                for c in page:
+                    if ((c.get("user") or {}).get("login") or "").lower() == me and (c.get("body") or "").endswith(marker):
+                        return int(c["id"])
+        return None
 
     async def _ensure_branch(self, repo: str) -> None:
         """Attachments live on an orphan branch: no default-branch history, no workflows to run."""
@@ -417,4 +489,4 @@ class GitHubApp:
         async for page in self.pages(repo, f"/issues/{number}/comments"):
             if any((c.get("body") or "").endswith(marker) for c in page):
                 return
-        await self.request(repo, "POST", f"/issues/{number}/comments", {"body": body.replace("@", "@​")})
+        await self.request(repo, "POST", f"/issues/{number}/comments", {"body": neutralize(body)})
