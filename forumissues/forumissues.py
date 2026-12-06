@@ -45,8 +45,8 @@ AUTO = ("all", "poster")
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 # A GitHub comment carrying this never reaches Discord, whoever wrote it and whatever the relay mode.
 SKIP = "<!-- discord-skip -->"
-# A GitHub comment is a Discord reply to the message this names, if it was relayed; else to the last one
-# relayed before it, else to the opening post. The reply pings that message's author.
+# A GitHub comment is a Discord reply to the last message these name that was relayed (or the opening post);
+# else to the last one relayed before it, else to the opening post. The reply pings that message's author.
 REPLY_RE = re.compile(r"<!-- discord-reply:(\d+) -->")
 # A GitHub comment carrying this pings the poster too, e.g. when it asks them to confirm a fix.
 PING_POSTER = "<!-- discord-ping-poster -->"
@@ -1559,11 +1559,11 @@ class ForumIssues(commands.Cog):
         # comment. Not on a PR shared by two posts: neither post's people asked there.
         reply = None
         if ping:
-            asked = REPLY_RE.search(body)
             before = discord.utils.time_snowflake(parse_time(c["created_at"]), high=True) if c.get("created_at") else 1 << 64
             relayed = p.get("relayed", [])
-            reply = asked.group(1) if asked and asked.group(1) in (*relayed, p["thread_id"]) else \
-                max((i for i in relayed if int(i) <= before), key=int, default=p["thread_id"])
+            # A comment answering several messages names each; the last one it names is the one it replies to.
+            asked = [i for i in REPLY_RE.findall(body) if i in (*relayed, p["thread_id"])]
+            reply = asked[-1] if asked else max((i for i in relayed if int(i) <= before), key=int, default=p["thread_id"])
         # Its author, to ping: None after a data deletion request, "" for a message relayed before authors were kept.
         author = p["creator_id"] if reply == p["thread_id"] else p.get("authors", {}).get(reply, "")
         poster = p["creator_id"] if ping and PING_POSTER in body else None
