@@ -377,7 +377,9 @@ class ForumIssues(commands.Cog):
                         missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
                         # A reopen or a new closure with no comment only shows on the issue, so that's read
                         # hourly. It's a conditional read, so an unchanged issue costs no rate limit.
-                        if discover and not missed and not (recheck and await self.closure_moved(gh, p, retired)):
+                        # Work saved for it (an edit while the event queue was full) brings it back too.
+                        if (discover and not missed and not any(p.get(k) for k in OWED)
+                                and not (recheck and await self.closure_moved(gh, p, retired))):
                             p["retired"] = retired
                             continue
                         await self.save(p)  # someone wrote in or edited the post: back to polling
