@@ -434,6 +434,9 @@ class ForumIssues(commands.Cog):
                         await self.step(self.seen_check(gh, p), "seen check", p["thread_id"])
                         if forum.get("status_tags"):
                             await self.step(self.set_tag(p), "status tag", p["thread_id"])
+                    if p.get("retired") and any(p.get(k) for k in OWED):
+                        del p["retired"]  # the sync above queued work that hasn't gone out: keep polling for it
+                        await self.save(p)
                     if discover:  # counts polls, not the event cycles a mention queues
                         await self.count_failure(p, ok)
             # Sweep after the posts, so an issue recovered from a lost create response is mapped
@@ -442,7 +445,7 @@ class ForumIssues(commands.Cog):
                 await self.sweep(gh, guilds, hot_repos if hot else None)
 
     async def closure_moved(self, gh: GitHubApp, p: dict, retired: Any) -> bool:
-        """Whether a retired post's issue was reopened or closed again. A failed read says no, except a
+        """Whether a retired post's issue was reopened, closed again or moved. A failed read says no, except a
         gone issue, which wakes the post so its failures count toward giving up."""
         try:
             issue = await gh.issue(p["repo"], p["issue_number"])
@@ -454,7 +457,9 @@ class ForumIssues(commands.Cog):
         except Exception:  # noqa: BLE001 - logged and retried at the next recheck
             log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
             return False
-        return issue.get("closed_at") != retired
+        # A transfer or a repo rename shows as a new identity, which process() follows.
+        moved = issue["repository_url"].split("/repos/", 1)[1]
+        return issue.get("closed_at") != retired or (moved.lower(), issue["number"]) != (p["repo"].lower(), p["issue_number"])
 
     async def count_failure(self, p: dict, ok: bool) -> None:
         if ok and not p.get("failures"):
@@ -657,9 +662,15 @@ class ForumIssues(commands.Cog):
                                 and parse_time(c["created_at"]).timestamp() >= p.get("swept_since", 0) - 1]
             if (sorted(prs), pr) != (p.get("prs", []), p.get("pr", 0)):
                 slug = await gh.app_slug()  # before p changes, so a failure here leaves the window to replay
+                # A PR another post follows fixes both reports, so neither poster is pinged, as in sweep_repo.
+                # ponytail: of two posts that link the same PR in one poll, the first to refresh still pings its poster.
+                others = [q for g in (await self.config.all_guilds()).values() for q in g.get("posts", {}).values()
+                          if q["thread_id"] != p["thread_id"] and not q.get("gave_up")
+                          and q["repo"].lower() == repo.lower()] if backlog else []
                 p["prs"], p["pr"], p["swept"], p["swept_since"] = sorted(prs), pr, swept, max(since, p.get("swept_since", 0))
                 for c in sorted(backlog, key=lambda c: c["id"]):
-                    self.from_github(slug, p, forum, c)
+                    n = int(c["issue_url"].rsplit("/", 1)[1])
+                    self.from_github(slug, p, forum, c, ping=not any(n in q.get("prs", []) for q in others))
                 await self.save(p)
             else:
                 # Nothing to replay; written with the next save. The later time wins: the cursor's can be older
@@ -917,6 +928,8 @@ class ForumIssues(commands.Cog):
                     repos[moved] = repos[old]  # keep the comment cursor, so nothing is relayed twice
         else:
             log.warning("issue %s#%s moved to %s#%s; following it", old, p["issue_number"], moved, issue["number"])
+            # Its PRs stay in the old repo: what was relayed to them stays findable for edits there.
+            p["followed"] = p.get("followed", []) + [[old, x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
         p["repo"], p["issue_number"], p["issue_url"] = moved, issue["number"], issue["html_url"]
         p["prs"], p["pr"] = [], 0
         p.pop("swept", None)
@@ -1052,8 +1065,12 @@ class ForumIssues(commands.Cog):
             seen = None
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
                 seen = m
-                if p.get("waiting") and str(m.author.id) == p["creator_id"]:
-                    p["waiting"] = None  # the poster is around, so no reminder or timeout close
+                w = p.get("waiting")
+                # The poster is around, so no reminder or timeout close. Only a message from after the fix
+                # counts: one read late from a backlog says nothing about whether the fix works.
+                if w and str(m.author.id) == p["creator_id"] and \
+                        discord.utils.snowflake_time(m.id).timestamp() >= w.get("fixed", 0):
+                    p["waiting"] = None
                 auto = forum.get("relay") == "all" or (forum.get("relay") == "poster" and str(m.author.id) == p["creator_id"])
                 if m.author.bot or str(m.author.id) in ignored or not (me in m.mentions or auto):
                     if not batch:
@@ -1247,8 +1264,8 @@ class ForumIssues(commands.Cog):
     def reopen_done(self, p: dict) -> None:
         """The reopen is in. What's left is its comment, kept in p until it posts; the caller saves p."""
         p["reopen_note"] = p.pop("reopening")
-        # Nudged, then closed, if the poster never answers; any message of theirs in the post stops it.
-        p["waiting"] = {"since": time.time()}
+        # Nudged, then closed, if the poster never answers; any message of theirs since the fix stops it.
+        p["waiting"] = {"since": time.time(), "fixed": parse_time(p["reopen_note"]).timestamp()}
 
     async def note_reopen(self, gh: GitHubApp, repo: str, p: dict) -> None:
         """The issue comment saying why the cog reopened it. Kept in p until it posts."""
