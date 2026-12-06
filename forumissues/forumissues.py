@@ -788,6 +788,7 @@ class ForumIssues(commands.Cog):
         log.info("forum post %s follows %s#%s, its duplicate's original", p["thread_id"], *canon)
         # The old issue stays searchable for edits to messages relayed there.
         p.setdefault("followed", []).append([p["repo"], p["issue_number"]])
+        p.setdefault("origin", [p["repo"], p["issue_number"]])  # where title and opening message edits still go
         # Relayed text on the old issue's PRs stays findable for edits after the move.
         p["followed"] += [[p["repo"], x] for x in p.pop("sent_to", []) if x != p["issue_number"]]
         p.update(repo=canon[0], issue_number=canon[1], issue_url=target["html_url"], prs=[], pr=0,
@@ -1184,6 +1185,10 @@ class ForumIssues(commands.Cog):
         """Brings GitHub's copy in line with an edited or deleted Discord message, or a renamed post.
         A deleted reply's comment is deleted outright: an edit would keep the old text in GitHub's history."""
         repo, n = p["repo"], p["issue_number"]
+        if key in ("title", p["thread_id"]):
+            if p.get("linked"):
+                return  # fi link attached someone else's issue: the post never wrote its title or body
+            repo, n = p.get("origin", (repo, n))  # after a follow, the issue this post opened, not the original
         thread = await self.post_thread(p)
         m = None
         if not deleted and key == p["thread_id"]:
@@ -1776,11 +1781,14 @@ class ForumIssues(commands.Cog):
              "cursor": str(thread.last_message_id or thread.id), "to_github": [], "to_discord": []}
         async with self.lock:
             posts = await self.config.guild(ctx.guild).posts()
-            if str(thread.id) in posts:
+            if str(thread.id) in posts and not posts[str(thread.id)].get("gave_up"):
+                # An unlinked one is replaced whole below, so nothing of its old issue carries over.
                 return await ctx.send("That post is already tracked. Use `fi unlink` first, or `fi retry` to resume it.")
             other = self.follower(await self.config.all_guilds(), p["repo"], p["issue_number"], str(thread.id))
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
+            async with self.config.repos() as repos:
+                repos.setdefault(p["repo"], {"cursor": 0, "since": time.time()})  # as fi add, so the first sweep misses nothing
             await self.baseline(gh, p)  # a linked PR's comments from before now stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)

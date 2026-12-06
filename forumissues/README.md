@@ -67,7 +67,7 @@ The agent says it's the project's support bot and says yes if someone asks wheth
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
-Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
+Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue the post opened, even after it switched to a duplicate's original. A post attached with `fi link` leaves the issue's title and body alone, since someone else wrote them. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
 
 ## Pairing it with an AI agent
 
@@ -131,7 +131,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi statustags <forum> <true/false>` | Admin | Keep a status tag on each post. Off by default |
 | `[p]fi testhint <forum> [text]` | Admin | A line on the merge notice saying how to get the fix. No text removes it |
 | `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue. Takes the issue URL too |
-| `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue, which can then be linked to another post |
+| `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue. Either can then be linked again with `fi link` |
 | `[p]fi retry <post>` | Admin | Try a post again after the cog gave up, a limit refused it, or an issue create was uncertain |
 | `[p]fi list` | Admin | Show watched forums |
 | `[p]fi setup` | Anyone | Show the setup steps |
