@@ -135,7 +135,7 @@ A transferred issue is followed to its new repository, as long as the App is ins
 
 If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. `[p]fi retry <post>` tries it again.
 
-Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything. That's fine for a community server. If you have thousands of open posts, raise the interval.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything, has confirm on or lists agents, or with a linked pull request. That's fine for a community server. If you have thousands of open posts, raise the interval.
 
 ## When an issue create is uncertain
 
