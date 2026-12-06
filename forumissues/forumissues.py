@@ -759,10 +759,17 @@ class ForumIssues(commands.Cog):
         canon = await gh.duplicate_of(p["repo"], p["issue_number"])
         seen = [(r.lower(), x) for r, x in p.get("followed", [])] + [(p["repo"].lower(), p["issue_number"])]
         # An original already followed means two issues closed as duplicates of each other: stop there.
-        if canon is None or (canon[0].lower(), canon[1]) in seen:
+        target = None
+        if canon is not None and (canon[0].lower(), canon[1]) not in seen:
+            try:
+                target = await gh.issue(*canon)
+            except GitHubError as e:
+                if e.status not in (404, 410):
+                    raise  # an outage: try again next poll
+                log.info("forum post %s: can't read %s#%s, its duplicate's original", p["thread_id"], *canon)
+        if target is None:
             p["notified_closures"].append(issue["closed_at"])  # nothing to follow; stays closed quietly
             return await self.save(p)
-        target = await gh.issue(*canon)
         ping = f"<@{p['creator_id']}> " if p["creator_id"] else ""
         await self.notify(p, f"{ping}This was closed as a duplicate of <{target['html_url']}>, so I'm following "
                              "that one now. You'll hear here when it's fixed.", True)

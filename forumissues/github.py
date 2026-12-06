@@ -543,8 +543,9 @@ class GitHubApp:
         url = self.base[:-len("/v3")] + "/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
         out = await self._do("POST", "", await self.token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
                              repo=repo, url=url)
-        if not isinstance(out, dict) or out.get("errors") or not out.get("data"):
-            # A failed query isn't an answer: retry next poll rather than close quietly for good.
+        if not isinstance(out, dict) or not out.get("data"):
+            # A failed query isn't an answer: retry next poll rather than close quietly for good. Errors beside
+            # data mean a field GitHub won't show, like an original the App can't read; that is an answer.
             err = ((out or {}).get("errors") or [{}])[0] if isinstance(out, dict) else {}
             raise GitHubError(0, f"GitHub GraphQL: {err.get('message') or 'no data'}")
         node = out["data"]
