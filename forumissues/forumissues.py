@@ -156,8 +156,14 @@ class ForumIssues(commands.Cog):
         async with self.lock:
             for gid, data in (await self.config.all_guilds()).items():
                 for tid, p in data.get("posts", {}).items():
+                    posts = self.config.guild_from_id(gid).posts
                     if p.get("creator_id") == str(user_id):
-                        await self.config.guild_from_id(gid).posts.set_raw(tid, "creator_id", value=None)
+                        await posts.set_raw(tid, "creator_id", value=None)
+                    # A queued credential warning names its reader too, poster or not.
+                    queued = [[e[0].replace(f"<@{user_id}> ", ""), None] if isinstance(e, list) and e[1] == str(user_id)
+                              else e for e in p.get("to_discord", [])]
+                    if queued != p.get("to_discord", []):
+                        await posts.set_raw(tid, "to_discord", value=queued)
 
     # ---- GitHub client -------------------------------------------------------------------
 
