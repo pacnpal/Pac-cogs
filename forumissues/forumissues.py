@@ -58,6 +58,13 @@ SEEN_FOR = 1800
 # Posts with activity this recently are polled every HOT_EVERY seconds, besides the normal poll.
 HOT_FOR, HOT_EVERY = 600, 10
 OWED = ("to_github", "to_discord", "to_mods", "offers", "edits", "reopen", "resolve", "waiting", "resolution")
+# Size of a relayed comment's quoted text, at most. GitHub refuses bodies over 65536 characters.
+BODY_MAX = 60000
+
+
+def quoted_size(m: discord.Message) -> int:
+    """Roughly the most a message can take once quoted: "> " on every line, and neutralize doubles each @ and #."""
+    return 3 * len(m.content) + 500 * len(m.attachments) + 100
 
 
 def issue_marker(p: dict) -> str:
@@ -418,7 +425,9 @@ class ForumIssues(commands.Cog):
                         missed = isinstance(t, discord.Thread) and (t.last_message_id or 0) > int(p["cursor"])
                         # A reopen or a new closure with no comment only shows on the issue, so that's read
                         # hourly. It's a conditional read, so an unchanged issue costs no rate limit.
-                        if discover and not missed and not (recheck and await self.closure_moved(gh, p, retired)):
+                        # Work saved for it (an edit while the event queue was full) brings it back too.
+                        if (discover and not missed and not any(p.get(k) for k in OWED)
+                                and not (recheck and await self.closure_moved(gh, p, retired))):
                             p["retired"] = retired
                             continue
                         await self.save(p)  # someone wrote in or edited the post: back to polling
@@ -887,13 +896,15 @@ class ForumIssues(commands.Cog):
         return await self.too_soon(p, forum)
 
     async def too_soon(self, p: dict, forum: dict) -> Optional[str]:
-        """The cooldown: another post by the same person, sent to GitHub, opened shortly before this one."""
+        """The cooldown: another post by the same person, sent to GitHub or not decided yet, opened shortly
+        before this one. Undecided ones count so a delayed earlier post can't let both through."""
         minutes = forum.get("cooldown", 0)
         if minutes:
             mine = discord.utils.snowflake_time(int(p["thread_id"]))
             for q in (await self.config.guild_from_id(int(p["guild_id"])).posts()).values():
                 # Only posts opened before this one: a later one processed first must not refuse it.
-                if (q.get("creator_id") == p["creator_id"] and q["thread_id"] != p["thread_id"] and q.get("attempted")
+                counted = q.get("attempted") or not (q.get("gave_up") or q.get("blocked"))
+                if (q.get("creator_id") == p["creator_id"] and q["thread_id"] != p["thread_id"] and counted
                         and mine - timedelta(minutes=minutes) < discord.utils.snowflake_time(int(q["thread_id"])) < mine):
                     return f"you opened another issue less than {minutes} minutes before this one"
         return None
@@ -916,10 +927,11 @@ class ForumIssues(commands.Cog):
         new = [k for k in dict.fromkeys(kinds) if k not in told]
         if new:
             told += new
-            p["to_discord"].append(
+            # With the author's ID, so they're pinged even when they aren't the poster.
+            p["to_discord"].append([
                 f"<@{author}> That looked like it had a {' and a '.join(new)} in it, so I left "
                 f"it out of the GitHub copy ({message_url(p, mid)}). It's still visible here. If it's real, revoke "
-                "it and edit or delete your message.")
+                "it and edit or delete your message.", str(author)])
 
     async def opening_body(self, gh: GitHubApp, p: dict, m: discord.Message) -> str:
         url = message_url(p, p["thread_id"])
@@ -1043,7 +1055,8 @@ class ForumIssues(commands.Cog):
                 body += f"\n\nAttachment (too large to copy): [{name}]({url})"
         return body, kinds
 
-    async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None) -> discord.Message:
+    async def notify(self, p: dict, content: str, mention: bool, view: Optional[discord.ui.View] = None,
+                     user: Optional[str] = None) -> discord.Message:
         """Sends content once: a lost response or restart finds the earlier copy in the history.
         Messages with the Resolved button are recorded in p["buttons"]; the caller saves p."""
         me = self.bot.user
@@ -1056,7 +1069,8 @@ class ForumIssues(commands.Cog):
         if sent is None:
             if thread.archived and thread.locked:
                 await thread.edit(archived=False)  # sending unarchives only unlocked posts
-            users = [discord.Object(int(p["creator_id"]))] if mention and p["creator_id"] else False
+            ids = [u for u in (p["creator_id"], user) if u]
+            users = [discord.Object(int(u)) for u in ids] if mention and ids else False
             nonce = hashlib.sha256(f"{p['thread_id']}:{content}".encode()).hexdigest()[:24]
             extra = {"view": view} if view else {}
             # No link previews: a GitHub link would unfurl into a card naming whoever wrote it.
@@ -1104,7 +1118,8 @@ class ForumIssues(commands.Cog):
                     p["cursor"] = str(m.id)
                     await self.save(p)
                     continue
-                if batch and (batch[-1].author.id != m.author.id or len(batch) >= BATCH):
+                if batch and (batch[-1].author.id != m.author.id or len(batch) >= BATCH
+                              or sum(map(quoted_size, batch + [m])) > BODY_MAX):
                     await self.flush(gh, p, batch)
                 batch.append(m)
                 if poster and sounds_resolved(m.content):
@@ -1280,7 +1295,8 @@ class ForumIssues(commands.Cog):
             p["to_mods"].pop(0)
             await self.save(p)
         while p["to_discord"]:
-            await self.notify(p, p["to_discord"][0], True)  # pings the post's creator
+            text, user = (p["to_discord"][0], None) if isinstance(p["to_discord"][0], str) else p["to_discord"][0]
+            await self.notify(p, text, True, user=user)  # pings the post's creator, and a warning's reader
             p["to_discord"].pop(0)
             await self.save(p)
         while p.get("offers"):
@@ -1332,8 +1348,12 @@ class ForumIssues(commands.Cog):
             text, more = redact(m.clean_content)
             self.redacted(p, m.author.id, m.id, more + found)  # per message, so the notice links the right one
             parts.append(f"{quote(text)}{files}")
+        body = "\n\n".join(parts)
+        if len(neutralize(body)) > BODY_MAX:
+            # ponytail: cuts to half so neutralize's doubling still fits. Only mention-heavy text or long edits get here.
+            body = body[:BODY_MAX // 2] + "\n\n(Cut short. The rest is in Discord.)"
         m = msgs[-1]
-        return ("\n\n".join(parts) + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
+        return (body + f"\n\nDiscord user `{code_safe(m.author.name)}` (ID `{m.author.id}`) "
                 f"[wrote in the forum post]({message_url(p, m.id)}).\n\n"
                 + "".join(f"<!-- discord-message:{x.id} -->" for x in msgs))
 
