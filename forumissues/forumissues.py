@@ -343,10 +343,13 @@ class ForumIssues(commands.Cog):
         await self.bot.wait_until_red_ready()
         thread_id: Optional[int] = None
         discover, hot = True, False
-        next_poll = 0.0
+        next_poll = next_hot = 0.0
         while True:
+            start = time.monotonic()
             if discover:
-                next_poll = time.monotonic() + await self.config.poll_interval()
+                next_poll = start + await self.config.poll_interval()
+            if discover or hot:
+                next_hot = start + HOT_EVERY
             try:
                 await self.cycle(thread_id, discover, hot)
             except asyncio.CancelledError:
@@ -355,14 +358,16 @@ class ForumIssues(commands.Cog):
                 log.exception("forum issue cycle failed; next poll will retry")
             now = time.monotonic()
             self.hot = {t: at for t, at in self.hot.items() if now - at < HOT_FOR}
-            wake = min(next_poll, now + HOT_EVERY) if self.hot else next_poll
-            try:
-                thread_id = await asyncio.wait_for(self.queue.get(), max(0.0, wake - now))
-                discover = hot = False
-            except asyncio.TimeoutError:
-                thread_id = None
-                discover = time.monotonic() >= next_poll
-                hot = not discover
+            wake = min(next_poll, next_hot) if self.hot else next_poll
+            thread_id = None
+            # Fixed deadlines, and a due poll runs before the next event: a busy forum can't hold polls off.
+            if now < wake:
+                try:
+                    thread_id = await asyncio.wait_for(self.queue.get(), wake - now)
+                except asyncio.TimeoutError:
+                    pass
+            discover = thread_id is None and time.monotonic() >= next_poll
+            hot = thread_id is None and not discover
 
     async def save(self, p: dict) -> None:
         await self.config.guild_from_id(int(p["guild_id"])).posts.set_raw(p["thread_id"], value=p)
