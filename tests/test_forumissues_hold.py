@@ -28,9 +28,10 @@ SLUG = "fi-app"
 def relay(login, body, forum):
     cog = ForumIssues.__new__(ForumIssues)
     cog.bot = mock.MagicMock()
-    p = {"thread_id": "3", "issue_number": 10, "creator_id": "77", "prs": [], "to_discord": []}
+    p = {"thread_id": "3", "repo": "o/r", "issue_number": 10, "creator_id": "77", "prs": [], "to_discord": []}
     c = {"issue_url": "https://api.github.com/repos/o/r/issues/10", "html_url": "https://github.com/o/r/issues/10#c1",
-         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "body": body}
+         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "body": body,
+         "author_association": "NONE" if login.endswith("[bot]") else "MEMBER"}
     assert cog.from_github(SLUG, p, {"relay": "all", **forum}, c)
     return p
 
