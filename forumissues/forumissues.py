@@ -1153,12 +1153,13 @@ class ForumIssues(commands.Cog):
         self.unbased.add(key)  # until this lands, this poll's sweep leaves the repo's cursor alone
         if gh.skew is None:
             await gh.token(p["repo"])  # a fresh client has no offset yet: any response sets it, or this raises
+        # ponytail: a missing Date header leaves skew None and falls back to the host clock; GitHub always sends one
+        now = time.time() + (gh.skew or 0.0)
         state = (await self.config.repos()).get(p["repo"])
         if state is None:  # a repo nothing watched yet (a transferred issue's): its first sweep starts here
-            state = {"cursor": 0, "since": time.time()}
+            state = {"cursor": 0, "since": now}
             await self.config.repos.set_raw(p["repo"], value=state)
-        # ponytail: a missing Date header leaves skew None and falls back to the host clock; GitHub always sends one
-        p["swept"], p["swept_since"] = state.get("cursor", 0), time.time() + (gh.skew or 0.0)
+        p["swept"], p["swept_since"] = state.get("cursor", 0), now
         self.unbased.discard(key)
 
     async def relay(self, gh: GitHubApp, p: dict, msgs: List[discord.Message]) -> str:
