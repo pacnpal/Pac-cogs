@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import email.utils
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urlsplit
 
 import logging
@@ -310,15 +311,17 @@ class GitHubApp:
             raise
         return False
 
-    async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[int]:
-        """The ID of the App's own comment on any of these issues or PRs whose last line is marker.
-        Markers are public, so anyone could copy one onto a comment to have edits and deletes go there."""
+    async def find_comment(self, repo: str, numbers: List[int], marker: str) -> Optional[dict]:
+        """The App's own comment on any of these issues or PRs whose last line holds marker. A batch of Discord
+        messages relayed as one comment carries all of their markers there. Markers are public, so anyone
+        could copy one onto a comment to have edits and deletes go there."""
         me = f"{await self.app_slug()}[bot]".lower()
         for n in numbers:
             async for page in self.pages(repo, f"/issues/{n}/comments"):
                 for c in page:
-                    if ((c.get("user") or {}).get("login") or "").lower() == me and (c.get("body") or "").endswith(marker):
-                        return int(c["id"])
+                    if ((c.get("user") or {}).get("login") or "").lower() == me \
+                            and marker in (c.get("body") or "").rsplit("\n", 1)[-1]:
+                        return c
         return None
 
     async def _ensure_branch(self, repo: str) -> None:
@@ -409,9 +412,11 @@ class GitHubApp:
                 return rel
             i += 1
 
-    async def upload_asset(self, repo: str, name: str, size: int, content_type: str, src: str) -> Tuple[str, str]:
-        """Streams the file at src (a Discord attachment URL) into a release asset without holding it
-        in memory. Returns the asset's link and its release tag. A retry finds the earlier upload by name.
+    async def upload_asset(self, repo: str, name: str, size: int, content_type: str,
+                           src: Union[str, bytes]) -> Tuple[str, str]:
+        """Uploads src into a release asset: bytes as they are, or the file at a Discord attachment URL
+        streamed without holding it in memory. Returns the asset's link and its release tag. A retry finds
+        the earlier upload by name.
         ponytail: a retry that lands after a rollover can upload once more into the new release."""
         rel = await self._release(repo)
         link, got, stale = rel["assets"].get(name, (None, None, None))
@@ -427,12 +432,17 @@ class GitHubApp:
             rel["count"] -= 1
         token = await self.token(repo)
         try:
-            async with self.session.get(src, timeout=aiohttp.ClientTimeout(total=None, sock_read=300)) as d:
-                if d.status != 200:
-                    raise GitHubError(0, f"could not download the Discord attachment (HTTP {d.status})")
+            async with contextlib.AsyncExitStack() as stack:
+                body = src
+                if isinstance(src, str):
+                    d = await stack.enter_async_context(
+                        self.session.get(src, timeout=aiohttp.ClientTimeout(total=None, sock_read=300)))
+                    if d.status != 200:
+                        raise GitHubError(0, f"could not download the Discord attachment (HTTP {d.status})")
+                    body = d.content
                 asset = await self._do("POST", "", token, params={"name": name}, repo=repo, url=rel["upload"],
-                                       data=d.content, extra={"Content-Type": content_type or "application/octet-stream",
-                                                              "Content-Length": str(size)})
+                                       data=body, extra={"Content-Type": content_type or "application/octet-stream",
+                                                         "Content-Length": str(size)})
         except aiohttp.ClientError:
             raise GitHubError(0, "could not download the Discord attachment") from None
         except GitHubError as e:

@@ -4,7 +4,7 @@ Turns posts in Discord forum channels into GitHub issues through a GitHub App.
 
 When someone opens a post in a watched forum, the cog creates an issue in that forum's repository with the post title, the opening message, its attachments, and a link back to Discord. It adds the forum's labels and replies in the post with the issue link. Replies in the post don't create issues.
 
-People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it. Everything else stays where it was written.
+People can keep talking to the issue from Discord. A message in the post that mentions the bot becomes an issue comment. An issue comment that mentions the App as `@APP-SLUG` gets posted back into the post and pings the person who opened it, as long as the commenter owns the repository or is a member or collaborator. Everything else stays where it was written.
 
 When the issue is closed as completed, the cog tells the poster in the post. If the maintainer closed it with a comment, that comment is quoted. Closing as not planned or duplicate sends nothing. Reopening and completing again sends one more notice.
 
@@ -22,11 +22,21 @@ The resolved notice carries a **Still broken** button. For 14 days after the clo
 
 ## Relaying every message
 
-`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue comes back to the post, except the App's own.
+`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue from the repository's owners, members and collaborators comes back to the post, except the App's own. Comments from anyone else on GitHub are only logged. On a public repository anybody can comment, and relaying them would let a stranger post links into your server with a ping to the poster.
 
-Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, only come back if they mention the App. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
+`[p]fi relay #forum poster` is the same, except only the poster's replies go to GitHub on their own. Anyone else in the post has to mention the bot, so ten people saying "same here" don't start ten agent runs.
+
+Once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
 
 `[p]fi agent #forum "my-agent[bot]=Support"` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode. Use it for an AI agent that answers as a bot. The part after `=` is the name the account shows under in Discord. Run it with no accounts to clear the list.
+
+## Keeping spam and secrets out
+
+Each new issue can start an agent run, so a spammer opening 50 posts costs 50 runs. `[p]fi limits #forum <cooldown> <min_age> [role]` sets how many minutes a member waits between posts that become issues, how many days old their Discord account has to be, and optionally a role they need. 0 turns a limit off. A post that doesn't pass stays in Discord, and the bot says why in the post. `[p]fi retry <post>` sends it anyway. `[p]fi ignore @user` drops someone's new posts and replies without a word, in every watched forum. Run it again to stop ignoring them. `fi retry` won't send an ignored user's post until you do.
+
+One person's messages in a row go to GitHub as one comment, up to 10 at a time, so five short messages are one comment and one agent run. Editing or deleting any of them updates that comment.
+
+People paste tracebacks and config files, and those carry tokens. Before anything goes to GitHub, the cog swaps out what looks like a Discord bot token, a GitHub token, an AWS access key, an `sk-` API key or a JWT for `[redacted]`, in post titles, messages and every attachment, images included, since Discord takes a file's type from its name. A file over 10 MB is too big to scan, so it's linked back to Discord instead of copied, images, video and audio included, since a renamed file would get through otherwise. So is a binary file with something like a token in it, since a redacted copy of it would be corrupt. Then it tells the person in the post what it left out, since their message still shows it in Discord. This matters for bot tokens in particular: GitHub scans public repositories for them and Discord resets any it finds, so a pasted token would otherwise take the poster's bot offline with no explanation.
 
 ## Keeping the agent's product name out of Discord
 
@@ -40,7 +50,7 @@ The agent says it's the project's support bot and says yes if someone asks wheth
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
-Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so a token someone pastes and deletes doesn't stay up on GitHub. A moderator's bulk purge counts too. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
+Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
 
 ## Pairing it with an AI agent
 
@@ -95,7 +105,10 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
 | `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14 at first, kept when left out; 0 never) |
-| `[p]fi relay <forum> <mentions/all>` | Admin | Relay only mentions (default), or every message, including on a linked pull request |
+| `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
+| `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
+| `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |
+| `[p]fi retry <post>` | Admin | Try a post again after the cog gave up or a limit refused it |
 | `[p]fi agent <forum> [login=Name...]` | Admin | GitHub accounts whose comments always reach the post, shown under `Name`. None clears the list |
 | `[p]fi modchannel <forum> [channel]` | Admin | Where held GitHub comments go. None only logs them |
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
@@ -108,7 +121,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 
 Only posts created after a forum is added are picked up, with a five minute allowance for clock skew. Posts made while the bot was offline are found on the next poll, including ones that were archived in the meantime.
 
-Attachments are copied into the repository, because Discord's attachment links expire. Images up to 10 MiB go on an orphan `discord-attachments` branch, so they show inline in the issue. Everything else, and bigger images, go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory, up to GitHub's 2 GiB per file. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. Files over 2 GiB aren't copied and link to the Discord message instead. Keeping videos and archives off the branch also keeps them out of everyone's clones.
+Attachments are copied into the repository, because Discord's attachment links expire. Images and text files up to 10 MiB go on an orphan `discord-attachments` branch, so they show in the browser. Other files up to 10 MiB go to assets on a release tagged `discord-attachments`, streamed from Discord without being held in memory. A release holds 1,000 assets, so after that the cog starts `discord-attachments-2`, and so on. Anything over 10 MiB isn't copied and links to the Discord message instead, since it's too big to scan for tokens. That includes images, video and audio, because Discord takes a file's type from its name. Keeping archives off the branch also keeps them out of everyone's clones.
 
 The branch shares no history with your default branch and has no workflows, so uploads don't trigger CI, and the release tags point at it for the same reason. The repository needs at least one commit. If a branch or release with that name already exists and wasn't made by this cog, the cog refuses to use it. Each attachment line in an issue or comment ends with a hidden `<!-- discord-attachment:branch:PATH -->` or `<!-- discord-attachment:release:TAG/NAME -->` marker, so tools can find the files without parsing Markdown.
 
@@ -120,9 +133,9 @@ GitHub comments are tidied up for Discord on the way over: hidden HTML comments 
 
 A transferred issue is followed to its new repository, as long as the App is installed there too. A renamed repository is followed as well, and the forum's setting is updated to the new name. Both are logged.
 
-If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. To retry it, stop the bot, remove that field, and start it again.
+If a post's Discord thread or GitHub issue is deleted, the cog retries for five polls in a row, then logs that it gave up and stops tracking that post. Other failures, like outages, a bad App key, a missing install or missing permissions, keep retrying, since they hit every post and go away once you fix the setup. A given-up post stays in the Config data with `gave_up` set to `true`. `[p]fi retry <post>` tries it again.
 
-Each poll reads every linked issue once, plus the timeline of each open issue in a forum that relays everything, has confirm on or lists agents, or with a linked pull request. That's fine for a community server. If you have thousands of open posts, raise the interval.
+Each poll reads every linked issue once, plus the timeline of each open issue in a forum set to relay `poster` or `all`, with confirm on or agents listed, or with a linked pull request. That's fine for a community server. If you have thousands of open posts, raise the interval.
 
 ## When an issue create is uncertain
 
@@ -134,4 +147,4 @@ If an uncertain create really made nothing, the post stays stuck and the log say
 
 ## Data
 
-The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
+The cog stores the watched forums, and for each post its title, opening message, the poster's Discord ID and username, the linked issue and pull requests, and any messages waiting to be relayed. It also keeps the Discord IDs of ignored users. That text is also copied to GitHub, where the cog can't delete it. A Red data deletion request stops the cog from mentioning that user again.
