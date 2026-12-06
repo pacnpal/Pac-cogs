@@ -389,9 +389,15 @@ class ForumIssues(commands.Cog):
                 await self.sweep(gh, guilds)
 
     async def closure_moved(self, gh: GitHubApp, p: dict, retired: Any) -> bool:
-        """Whether a retired post's issue was reopened or closed again. A failed read says no."""
+        """Whether a retired post's issue was reopened or closed again. A failed read says no, except a
+        gone issue, which wakes the post so its failures count toward giving up."""
         try:
             issue = await gh.issue(p["repo"], p["issue_number"])
+        except GitHubError as e:
+            if e.status in (404, 410):
+                return True
+            log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
+            return False
         except Exception:  # noqa: BLE001 - logged and retried at the next recheck
             log.debug("retired post %s: issue read failed", p["thread_id"], exc_info=True)
             return False
