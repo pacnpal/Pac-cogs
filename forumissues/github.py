@@ -329,12 +329,16 @@ class GitHubApp:
     async def moved(self, repo: str, path: str) -> Any:
         """Reads path after repo was renamed or the issue transferred within the same installation. The
         per-repo token can't reach another repository, so this mints a one-off one for the installation."""
+        return await self._follow(path, await self.wide_token(repo))
+
+    async def wide_token(self, repo: str) -> str:
+        """A one-off token for repo's whole installation, for reads that reach into its other repositories."""
         bearer = self._jwt()
         inst = await self._follow(f"/repos/{repo}/installation", bearer)
         t = await self._do("POST", f"/app/installations/{int(inst['id'])}/access_tokens", bearer)
         if not t or not t.get("token"):
             raise GitHubError(0, "GitHub returned no installation token")
-        return await self._follow(path, t["token"])
+        return t["token"]
 
     async def renamed(self, repo: str) -> bool:
         """True when repo now redirects, which a rename does and an issue transfer doesn't."""
@@ -549,7 +553,8 @@ class GitHubApp:
                  "canonical{...on Issue{number repository{nameWithOwner}}}}}}}}}")
         # GitHub Enterprise serves GraphQL at /api/graphql next to the REST /api/v3.
         url = self.base[:-len("/v3")] + "/graphql" if self.base.endswith("/api/v3") else self.base + "/graphql"
-        out = await self._do("POST", "", await self.token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
+        # The original can sit in another repository: a token scoped to this one would hide it.
+        out = await self._do("POST", "", await self.wide_token(repo), {"query": query, "variables": {"o": owner, "n": name, "i": number}},
                              repo=repo, url=url)
         if not isinstance(out, dict) or not out.get("data"):
             # A failed query isn't an answer: retry next poll rather than close quietly for good. Errors beside

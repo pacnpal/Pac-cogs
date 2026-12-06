@@ -1790,7 +1790,9 @@ class ForumIssues(commands.Cog):
                 # The same create attempt as the scan looked for: an overlapping retry may have let a new one run.
                 fresh = scanned and p["attempted"] and not p["issue_number"] and p.get("attempted_at") == at
                 number = (issue["number"] if issue else 0) if fresh else p["issue_number"]
-                other = number and self.follower(every, p["repo"], number, str(thread.id))
+                # A post that followed a duplicate to its original may share it with others, as follow() allows.
+                shared = not fresh and p.get("origin")
+                other = number and not shared and self.follower(every, p["repo"], number, str(thread.id))
                 if other:  # checked before p changes, since leaving this block saves it
                     return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
                 if fresh:
