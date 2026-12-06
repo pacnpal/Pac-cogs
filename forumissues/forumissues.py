@@ -770,10 +770,11 @@ class ForumIssues(commands.Cog):
         age = time.time() - w["since"]
         repo, n = p["repo"], p["issue_number"]
         if w.get("closing") or (days and age > days * 86400):
-            if not w.get("closing"):
-                await self.scan(gh, p, forum)  # a reply not scanned yet still stops the close
+            if is_open:  # a reply not scanned yet still stops the close, a retry's too
+                await self.scan(gh, p, forum)
                 if p.get("waiting") is not w:
                     return
+            if not w.get("closing"):
                 w["closing"] = True  # saved before the PATCH, so a retry knows the close is the cog's
                 await self.save(p)
             if is_open:  # also a retry after a PATCH that never landed
