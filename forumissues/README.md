@@ -20,6 +20,8 @@ If the poster doesn't write anything in the post after a merge, they get a remin
 
 The resolved notice carries a **Still broken** button. For 14 days after the close, the poster or a moderator can press it once to reopen the issue, with a comment saying who did.
 
+After that, or for a post the cog stopped syncing, `[p]fi reopen <post>` reopens the issue on GitHub, with a comment naming the moderator, and picks the post back up, even one that was unlinked, given up on or retired. It then reads the whole post again and copies every message that isn't on GitHub yet, whatever the relay mode, so replies nobody mentioned the bot in, or that came while the post wasn't synced, get there too. Messages already copied, the bot's own and ignored users' are skipped. An old "resolved" in the post doesn't close the issue again.
+
 `[p]fi testhint #forum <text>` adds a line to the notice when a fix merges, saying how to get it. For a Red cog repository that could be ``Run `[p]cog update` and `[p]reload mycog`, then try again.`` It goes on the try-it message in a confirm forum. Without confirm, it goes on the resolved notice when a merged pull request closed the issue.
 
 ## Showing where each report stands
@@ -73,7 +75,7 @@ The agent says it's the project's support bot and says yes if someone asks wheth
 
 The cog reads each GitHub comment once, when it first sees it, and never picks up edits. An agent that posts a placeholder and edits its answer in later leaves the poster with the placeholder. Have it post a new comment instead.
 
-Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue the post opened, even after it switched to a duplicate's original. A post attached with `fi link` leaves the issue's title and body alone, since someone else wrote them. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
+Going the other way, edits do sync. Editing a relayed Discord message edits its comment, and deleting one deletes the comment, so nothing someone deletes stays up on GitHub. A moderator's bulk purge counts too. If the comment held several messages, the rest go back up as a new comment. Editing the opening message or renaming the post updates the issue the post opened, even after it switched to a duplicate's original. A post attached with `fi link` leaves the issue's title and body alone, since someone else wrote them. Its opening message goes up as a comment instead, and edits to it edit that comment. A deleted opening message blanks the issue body, but GitHub keeps the body's edit history, which only a repository admin can clear.
 
 ## Pairing it with an AI agent
 
@@ -147,7 +149,8 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
 | `[p]fi statustags <forum> <true/false>` | Admin | Keep a status tag on each post. Off by default |
 | `[p]fi testhint <forum> [text]` | Admin | A line on the merge notice saying how to get the fix. No text removes it |
-| `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue. Takes the issue URL too |
+| `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue and copy the messages already in it, the opening one included. Takes the issue URL too |
+| `[p]fi reopen <post>` | Admin | Reopen a post's issue on GitHub, resume syncing the post, and copy every message in it that isn't on GitHub yet |
 | `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue. Either can then be linked again with `fi link` |
 | `[p]fi retry <post>` | Admin | Try a post again after the cog gave up, a limit refused it, or an issue create was uncertain |
 | `[p]fi list` | Admin | Show watched forums |

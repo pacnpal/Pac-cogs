@@ -68,7 +68,8 @@ NEEDS_INFO = ("needsinfo", "needsmoreinfo", "moreinfoneeded", "waitingforinfo")
 SEEN_FOR = 1800
 # Posts with activity this recently are polled every HOT_EVERY seconds, besides the normal poll.
 HOT_FOR, HOT_EVERY = 600, 10
-OWED = ("to_github", "to_discord", "to_mods", "offers", "edits", "reopen", "resolve", "waiting", "resolution")
+OWED = ("to_github", "to_discord", "to_mods", "offers", "edits", "reopen", "resolve", "waiting", "resolution",
+        "catchup")
 # Size of a relayed comment's quoted text, at most. GitHub refuses bodies over 65536 characters.
 BODY_MAX = 60000
 
@@ -1153,20 +1154,26 @@ class ForumIssues(commands.Cog):
             trust = await self.config.guild_from_id(int(p["guild_id"])).trust()
             batch: List[discord.Message] = []
             seen = None
+            # Up to here (set by catch_up), every message not on GitHub yet goes, whatever the relay mode.
+            catchup, relayed = int(p.get("catchup") or 0), set(p.get("relayed", []))
             async for m in thread.history(limit=None, after=discord.Object(int(p["cursor"])), oldest_first=True):
                 seen = m
+                old = m.id <= catchup
                 w = p.get("waiting")
                 # The poster is around, so no reminder or timeout close. Only a message from after the fix
                 # counts: one read late from a backlog says nothing about whether the fix works.
                 if w and str(m.author.id) == p["creator_id"] and \
                         discord.utils.snowflake_time(m.id).timestamp() >= w.get("fixed", 0):
                     p["waiting"] = None
-                auto = forum.get("relay") == "all" or (forum.get("relay") == "poster" and str(m.author.id) == p["creator_id"])
-                if m.author.bot or str(m.author.id) in ignored or not (me in m.mentions or auto):
+                auto = old or forum.get("relay") == "all" or (
+                    forum.get("relay") == "poster" and str(m.author.id) == p["creator_id"])
+                if m.author.bot or str(m.author.id) in ignored or not (me in m.mentions or auto) \
+                        or (old and str(m.id) in relayed):
                     if not batch:
                         p["cursor"] = str(m.id)
                     continue
-                poster = forum.get("confirm") and self.may_resolve(p, m.author, m.channel, trust)
+                # An old "resolved" is history: it must not close an issue a moderator just reopened.
+                poster = not old and forum.get("confirm") and self.may_resolve(p, m.author, m.channel, trust)
                 if poster and says_resolved(m.content, me.id):
                     await self.flush(gh, p, batch)
                     if p.get("pr"):
@@ -1191,6 +1198,7 @@ class ForumIssues(commands.Cog):
             await self.flush(gh, p, batch)
             if seen is not None:
                 p["cursor"] = str(seen.id)
+            p.pop("catchup", None)  # read to the end, so every older message was seen
             await self.save(p)
 
     async def flush(self, gh: GitHubApp, p: dict, batch: List[discord.Message]) -> None:
@@ -1308,7 +1316,7 @@ class ForumIssues(commands.Cog):
         A deleted reply's comment is deleted outright: an edit would keep the old text in GitHub's history."""
         repo, n = p["repo"], p["issue_number"]
         if key in ("title", p["thread_id"]):
-            if p.get("linked"):
+            if p.get("linked") and key not in p.get("relayed", []):
                 return  # fi link attached someone else's issue: the post never wrote its title or body
             if p.get("origin"):  # after a follow, the issue this post opened, not the original
                 # Read through issue(), which follows a transfer or rename; a PATCH to the old place would fail.
@@ -1325,7 +1333,7 @@ class ForumIssues(commands.Cog):
             p["title"], found = redact(thread.name)
             self.redacted(p, p["creator_id"], p["thread_id"], found)
             await gh.request(repo, "PATCH", f"/issues/{n}", {"title": neutralize(p["title"])})
-        elif key == p["thread_id"]:
+        elif key == p["thread_id"] and not p.get("linked"):  # a linked post's is a comment, handled below
             # ponytail: GitHub keeps the issue body's edit history; only a repo admin can purge it.
             p["body"] = (await self.opening_body(gh, p, m) if m else
                          f"*The opening message was deleted on Discord.*\n\n{issue_marker(p)}")
@@ -1961,7 +1969,8 @@ class ForumIssues(commands.Cog):
     async def fi_link(self, ctx: commands.Context, thread: discord.Thread, issue_ref: str) -> None:
         """Attach a post to an existing issue, as `owner/repo#123` or the issue's URL.
 
-        Works for posts from before the forum was watched. Messages already in the post aren't copied."""
+        Works for posts from before the forum was watched. Messages already in the post, the opening one
+        included, are copied to the issue."""
         forum = (await self.config.guild(ctx.guild).forums()).get(str(thread.parent_id))
         if forum is None:
             return await ctx.send("That post isn't in a watched forum.")
@@ -1985,7 +1994,8 @@ class ForumIssues(commands.Cog):
              "issue_url": issue["html_url"], "announced": False, "linked": True, "blocked": None,
              # An issue that's already closed doesn't send a resolved notice for that closure.
              "notified_closures": [issue["closed_at"]] if issue.get("closed_at") else [], "resolution": None,
-             "cursor": str(thread.last_message_id or thread.id), "to_github": [], "to_discord": []}
+             "cursor": "", "to_github": [], "to_discord": []}
+        self.catch_up(p, thread)
         async with self.lock:
             posts = await self.config.guild(ctx.guild).posts()
             if str(thread.id) in posts and not posts[str(thread.id)].get("gave_up"):
@@ -1994,10 +2004,63 @@ class ForumIssues(commands.Cog):
             other = self.follower(await self.config.all_guilds(), p["repo"], p["issue_number"], str(thread.id))
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
+            was = posts.get(str(thread.id))
+            if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
+                p["relayed"] = was.get("relayed", [])  # linked again to the same issue: what it has isn't copied twice
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
-        await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>.")
+        await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>. Copying the post's messages to it.")
+
+    @staticmethod
+    def catch_up(p: dict, thread: discord.Thread) -> None:
+        """Has the next scan read the post from the start and send every message not on GitHub yet, whatever the
+        relay mode. A linked post's opening message too, since someone else wrote its issue."""
+        p["catchup"] = str(thread.last_message_id or thread.id)
+        p["cursor"] = str(thread.id - 1 if p.get("linked") else thread.id)
+
+    @fi.command(name="reopen")
+    @commands.guild_only()
+    @commands.admin_or_permissions(manage_guild=True)
+    async def fi_reopen(self, ctx: commands.Context, thread: discord.Thread) -> None:
+        """Reopen a post's issue on GitHub and resume syncing it, given up on or unlinked included.
+
+        Messages in the post that aren't on GitHub yet are copied to the issue."""
+        async with self.lock:
+            every = await self.config.all_guilds()
+        p = every.get(ctx.guild.id, {}).get("posts", {}).get(str(thread.id))
+        if not p or not p.get("issue_number"):
+            return await ctx.send("That post has no issue. `fi link` attaches one, `fi retry` sends a stuck post.")
+        # As in fi retry: a post following a duplicate's original may share it.
+        other = not p.get("origin") and self.follower(every, p["repo"], p["issue_number"], str(thread.id))
+        if other:
+            return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
+        gh = await self.github()
+        if gh is None:
+            return await ctx.send("The GitHub App isn't set up.")
+        try:
+            issue = await gh.issue(p["repo"], p["issue_number"])
+            # Where it is now: issue() follows a transfer or rename, and the next poll moves the post too.
+            repo, n = issue["repository_url"].split("/repos/", 1)[1], issue["number"]
+            if issue.get("state") == "closed":
+                await gh.request(repo, "PATCH", f"/issues/{n}", {"state": "open"})
+        except GitHubError as e:
+            return await ctx.send(f"Couldn't reopen it on GitHub, so nothing changed: {e}")
+        if issue.get("state") == "closed":
+            await self.step(gh.comment(repo, n, f"Discord moderator `{code_safe(ctx.author.name)}` reopened this "
+                                                f"from the [forum post]({message_url(p, thread.id)})."),
+                            "reopen comment", str(thread.id))
+        async with self.lock:
+            async with self.config.guild(ctx.guild).posts() as posts:
+                p = posts.get(str(thread.id))
+                if p is None:
+                    return await ctx.send("That post isn't tracked any more.")
+                for key in ("gave_up", "failures", "retired"):
+                    p.pop(key, None)
+                self.catch_up(p, thread)
+        self.enqueue(thread.id)
+        await ctx.send(f"Reopened <{issue['html_url']}> and resumed {thread.mention}. "
+                       "Copying the post's messages that aren't on GitHub yet.")
 
     @fi.command(name="unlink")
     @commands.guild_only()
