@@ -2016,8 +2016,11 @@ class ForumIssues(commands.Cog):
     def catch_up(p: dict, thread: discord.Thread) -> None:
         """Has the next scan read the post from the start and send every message not on GitHub yet, whatever the
         relay mode. A linked post's opening message too, since someone else wrote its issue."""
-        p["catchup"] = str(thread.last_message_id or thread.id)
         p["cursor"] = str(thread.id - 1 if p.get("linked") else thread.id)
+        if (thread.last_message_id or 0) > int(p["cursor"]):
+            p["catchup"] = str(thread.last_message_id)
+        else:  # nothing past the cursor, so no scan would run to clear the mark, and the post could never retire
+            p.pop("catchup", None)
 
     @fi.command(name="reopen")
     @commands.guild_only()

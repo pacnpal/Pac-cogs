@@ -76,6 +76,11 @@ async def main():
     msgs[:] = msgs[:2]
     await cog.scan(None, p, {})
     assert p["to_github"] == [] and "catchup" not in p and p["cursor"] == "101", p
+    # A post with only its opening message has nothing to read: no mark is left behind to block retiring.
+    thread.last_message_id = 100
+    p = {"thread_id": "100", "catchup": "90"}
+    ForumIssues.catch_up(p, thread)
+    assert "catchup" not in p and p["cursor"] == "100", p
     print("forumissues catchup ok")
 
 
