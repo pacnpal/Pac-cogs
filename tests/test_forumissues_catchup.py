@@ -81,6 +81,38 @@ async def main():
     p = {"thread_id": "100", "catchup": "90"}
     ForumIssues.catch_up(p, thread)
     assert "catchup" not in p and p["cursor"] == "100", p
+
+    # fi reopen: the follower check uses where the issue is now, pending close work is dropped, and the reopen
+    # is queued for the worker, which retries it and its comment until both land.
+    thread.last_message_id, thread.mention = 106, "<#100>"
+    p = {"thread_id": "100", "guild_id": "5", "forum_id": "1", "repo": "o/old", "issue_number": 3, "gave_up": True,
+         "resolve": {"id": "1"}, "waiting": {"since": 0}}
+    other = {"thread_id": "200", "forum_id": "1", "repo": "O/new", "issue_number": 9}
+    guild = {"forums": {"1": {}}, "posts": {"100": p, "200": other}}
+
+    class Posts:
+        async def __aenter__(self):
+            return guild["posts"]
+
+        async def __aexit__(self, *a):
+            return False
+    cog.lock, cog.hot, cog.queue = asyncio.Lock(), {}, asyncio.Queue()
+    cog.config.all_guilds = mock.AsyncMock(return_value={5: guild})
+    cog.config.guild.return_value.posts = lambda: Posts()
+    gh = mock.MagicMock()
+    gh.issue = mock.AsyncMock(return_value={"repository_url": "https://api.github.com/repos/o/new", "number": 9,
+                                            "state": "closed", "closed_at": "T", "html_url": "u"})
+    cog.github = mock.AsyncMock(return_value=gh)
+    ctx = mock.MagicMock(guild=mock.MagicMock(id=5), author=mock.MagicMock(id=42), message=mock.MagicMock(id=7))
+    ctx.author.name = "mod"
+    ctx.send = mock.AsyncMock()
+    await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    assert "<#200> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
+    other["gave_up"] = True
+    await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    assert not any(k in p for k in ("gave_up", "resolve", "waiting")), p
+    assert p["reopen"]["mod"] and p["reopen"]["closed_at"] == "T" and p["catchup"] == "106", p
+    assert ctx.send.call_args[0][0].startswith("Reopening"), ctx.send.call_args
     print("forumissues catchup ok")
 
 

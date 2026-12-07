@@ -1278,8 +1278,10 @@ class ForumIssues(commands.Cog):
                 await self.save(p)
                 await gh.request(repo, "PATCH", f"/issues/{n}", {"state": "open"})
             if o.get("patched"):
-                await gh.comment(repo, n, f"Discord user `{code_safe(o['name'])}` [says this is still broken]"
-                                          f"({o['url']}) and reopened it.\n\n<!-- discord-broken:{o['id']} -->")
+                who = (f"Discord moderator `{code_safe(o['name'])}` reopened this from the [forum post]({o['url']})."
+                       if o.get("mod") else
+                       f"Discord user `{code_safe(o['name'])}` [says this is still broken]({o['url']}) and reopened it.")
+                await gh.comment(repo, n, f"{who}\n\n<!-- discord-broken:{o['id']} -->")
             else:
                 await self.notify(p, f"<@{o['user']}> The issue changed on GitHub since then, so I left it as is: "
                                      f"<{p['issue_url']}>", False)
@@ -1315,13 +1317,14 @@ class ForumIssues(commands.Cog):
         """Brings GitHub's copy in line with an edited or deleted Discord message, or a renamed post.
         A deleted reply's comment is deleted outright: an edit would keep the old text in GitHub's history."""
         repo, n = p["repo"], p["issue_number"]
-        if key in ("title", p["thread_id"]):
-            if p.get("linked") and key not in p.get("relayed", []):
-                return  # fi link attached someone else's issue: the post never wrote its title or body
-            if p.get("origin"):  # after a follow, the issue this post opened, not the original
-                # Read through issue(), which follows a transfer or rename; a PATCH to the old place would fail.
-                o = await gh.issue(*p["origin"])
-                p["origin"] = repo, n = [o["repository_url"].split("/repos/", 1)[1], o["number"]]
+        if key in ("title", p["thread_id"]) and p.get("linked") and key not in p.get("relayed", []):
+            return  # fi link attached someone else's issue: the post never wrote its title or body
+        # A linked post's opening message is a relayed comment, found like the others below, not the issue body.
+        if (key == "title" or key == p["thread_id"] and not p.get("linked")) and p.get("origin"):
+            # After a follow, the issue this post opened, not the original. Read through issue(), which follows
+            # a transfer or rename; a PATCH to the old place would fail.
+            o = await gh.issue(*p["origin"])
+            p["origin"] = repo, n = [o["repository_url"].split("/repos/", 1)[1], o["number"]]
         thread = await self.post_thread(p)
         m = None
         if not deleted and key == p["thread_id"]:
@@ -2034,36 +2037,35 @@ class ForumIssues(commands.Cog):
         p = every.get(ctx.guild.id, {}).get("posts", {}).get(str(thread.id))
         if not p or not p.get("issue_number"):
             return await ctx.send("That post has no issue. `fi link` attaches one, `fi retry` sends a stuck post.")
-        # As in fi retry: a post following a duplicate's original may share it.
-        other = not p.get("origin") and self.follower(every, p["repo"], p["issue_number"], str(thread.id))
-        if other:
-            return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
         gh = await self.github()
         if gh is None:
             return await ctx.send("The GitHub App isn't set up.")
         try:
             issue = await gh.issue(p["repo"], p["issue_number"])
-            # Where it is now: issue() follows a transfer or rename, and the next poll moves the post too.
-            repo, n = issue["repository_url"].split("/repos/", 1)[1], issue["number"]
-            if issue.get("state") == "closed":
-                await gh.request(repo, "PATCH", f"/issues/{n}", {"state": "open"})
         except GitHubError as e:
-            return await ctx.send(f"Couldn't reopen it on GitHub, so nothing changed: {e}")
-        if issue.get("state") == "closed":
-            await self.step(gh.comment(repo, n, f"Discord moderator `{code_safe(ctx.author.name)}` reopened this "
-                                                f"from the [forum post]({message_url(p, thread.id)})."),
-                            "reopen comment", str(thread.id))
+            return await ctx.send(f"Couldn't read the issue, so nothing changed: {e}")
+        # Where it is now: issue() follows a transfer or rename, and the next poll moves the post there too.
+        repo, n = issue["repository_url"].split("/repos/", 1)[1], issue["number"]
+        # As in fi retry: a post following a duplicate's original may share it.
+        other = not p.get("origin") and self.follower(every, repo, n, str(thread.id))
+        if other:
+            return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
+        closed = issue.get("state") == "closed"
         async with self.lock:
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts.get(str(thread.id))
                 if p is None:
                     return await ctx.send("That post isn't tracked any more.")
-                for key in ("gave_up", "failures", "retired"):
+                # A close still owed (a press whose comment failed, a timed-out wait) would undo the reopen.
+                for key in ("gave_up", "failures", "retired", "resolve", "waiting", "offers"):
                     p.pop(key, None)
+                if closed:  # to_github reopens it and comments, retrying until both land, as for Still broken
+                    p["reopen"] = {"id": str(ctx.message.id), "url": message_url(p, thread.id), "mod": True,
+                                   "name": ctx.author.name, "user": str(ctx.author.id), "closed_at": issue["closed_at"]}
                 self.catch_up(p, thread)
         self.enqueue(thread.id)
-        await ctx.send(f"Reopened <{issue['html_url']}> and resumed {thread.mention}. "
-                       "Copying the post's messages that aren't on GitHub yet.")
+        await ctx.send(f"{'Reopening' if closed else 'It is already open:'} <{issue['html_url']}>. Resumed "
+                       f"{thread.mention}, and copying the post's messages that aren't on GitHub yet.")
 
     @fi.command(name="unlink")
     @commands.guild_only()
