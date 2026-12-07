@@ -2083,14 +2083,17 @@ class ForumIssues(commands.Cog):
                 return await ctx.send("That post isn't tracked any more.")
             if (cur["repo"], cur.get("issue_number")) != (p["repo"], p["issue_number"]):
                 return await ctx.send("That post's issue changed while I looked it up, so nothing changed. Run it again.")
+            forum = every[ctx.guild.id].get("forums", {}).get(cur["forum_id"])
+            if forum is None:  # the worker skips posts in a forum fi remove dropped, so the reopen would never run
+                return await ctx.send("That post's forum isn't watched any more, so nothing changed. "
+                                      "Add it again with `fi add`, then reopen.")
             # As in fi retry: a post following a duplicate's original may share it. Where the post still points
             # counts too: another post enabled for the same moved issue hasn't been moved by the worker yet.
             other = not cur.get("origin") and (self.follower(every, repo, n, str(thread.id)) or
                                                self.follower(every, cur["repo"], cur["issue_number"], str(thread.id)))
             if other:
                 return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
-            forum = every[ctx.guild.id].get("forums", {}).get(cur["forum_id"])
-            if forum is not None and (repo.lower(), n) != (cur["repo"].lower(), cur["issue_number"]):
+            if (repo.lower(), n) != (cur["repo"].lower(), cur["issue_number"]):
                 # Moved now, as the worker would, so a fi link meanwhile finds this post where the issue is.
                 try:
                     await self.relocate(gh, cur, forum, repo, issue)

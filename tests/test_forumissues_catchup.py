@@ -131,6 +131,10 @@ async def main():
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     assert "<#300> follows" in ctx.send.call_args[0][0] and guild["posts"]["100"].get("gave_up"), ctx.send.call_args
     guild["posts"]["300"]["gave_up"] = True
+    guild["forums"] = {}  # fi remove dropped the forum: the worker would never send the reopen
+    await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    assert "isn't watched" in ctx.send.call_args[0][0] and guild["posts"]["100"].get("gave_up"), ctx.send.call_args
+    guild["forums"] = {"1": {}}
     gh.renamed = mock.AsyncMock(return_value=False)  # a transfer, not a rename
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     p = guild["posts"]["100"]  # what was stored
