@@ -114,6 +114,27 @@ async def main():
     assert p["reopen"]["mod"] and p["reopen"]["closed_at"] == "T" and p["catchup"] == "106", p
     assert p["notified_closures"] == ["T"], p  # so process() won't follow a duplicate closure and drop the reopen
     assert ctx.send.call_args[0][0].startswith("Reopening"), ctx.send.call_args
+
+    # fi link again to the same issue: a queued comment's messages aren't reused (they may have been edited or
+    # deleted while unlinked), so they leave relayed for catch-up to render again; pending edits and held text stay.
+    was = {"thread_id": "100", "repo": "o/r", "issue_number": 3, "gave_up": True, "relayed": ["101", "102", "103"],
+           "to_github": ["> q\n\n<!-- discord-message:102 --><!-- discord-message:103 -->"],
+           "edits": {"101": False, "102": True}, "held": {"104": "x"}}
+    saved = {}
+    posts = mock.AsyncMock(return_value={"100": was})
+    posts.set_raw = mock.AsyncMock(side_effect=lambda k, value: saved.update({k: value}))
+    cog.config.guild.return_value.posts = posts
+    cog.config.guild.return_value.forums = mock.AsyncMock(return_value={"1": {}})
+    cog.config.all_guilds = mock.AsyncMock(return_value={5: {"forums": {"1": {}}, "posts": {"100": was}}})
+    gh.issue = mock.AsyncMock(return_value={"repository_url": "https://api.github.com/repos/o/r", "number": 3,
+                                            "html_url": "u", "closed_at": None})
+    cog.baseline = mock.AsyncMock()
+    thread.parent_id, thread.name = 1, "t"
+    thread.fetch_message = mock.AsyncMock(return_value=msg(100, POSTER))
+    await ForumIssues.fi_link.callback(cog, ctx, thread, "o/r#3")
+    q = saved["100"]
+    assert q["relayed"] == ["101"] and q["edits"] == {"101": False} and q["held"] == {"104": "x"}, q
+    assert q["to_github"] == [] and q["catchup"] == "106" and q["cursor"] == "99", q
     print("forumissues catchup ok")
 
 

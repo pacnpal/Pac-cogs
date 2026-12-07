@@ -2009,9 +2009,15 @@ class ForumIssues(commands.Cog):
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             was = posts.get(str(thread.id))
             if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
-                # Linked again to the same issue: what it has isn't copied twice, and what was still queued
-                # (counted as relayed once queued) still goes.
-                p["relayed"], p["to_github"] = was.get("relayed", []), was.get("to_github", [])
+                # Linked again to the same issue: what it has isn't copied twice. Queued text was rendered before
+                # the unlink, and edits and deletes since weren't recorded, so it isn't reused: its messages leave
+                # relayed and catch-up renders them again from Discord. Pending edits to sent comments carry on, with
+                # held text, which sync_edit renders again itself.
+                queued = {i for b in was.get("to_github", [])
+                          for i in re.findall(r"discord-message:(\d+)", b.rsplit("\n", 1)[-1])}
+                p["relayed"] = [i for i in was.get("relayed", []) if i not in queued]
+                p["edits"] = {k: v for k, v in was.get("edits", {}).items() if k not in queued}
+                p["held"] = was.get("held", {})
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
