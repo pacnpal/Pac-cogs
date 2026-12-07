@@ -126,10 +126,10 @@ async def main():
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     assert "<#300> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
     stale["gave_up"] = True
-    cog.relocate = mock.AsyncMock()
+    gh.renamed = mock.AsyncMock(return_value=False)  # a transfer, not a rename
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     # the issue moved: the post goes where it is now before the lock lets a fi link look for followers
-    assert cog.relocate.await_args.args[2:4] == ({}, "o/new"), cog.relocate.await_args
+    assert (p["repo"], p["issue_number"]) == ("o/new", 9), p
     # a confirm reopen left pending would start a new wait that closes it again; the resolved notice is moot
     assert not any(k in p for k in ("gave_up", "resolve", "waiting", "reopening", "reopen_note")), p
     assert "resolution" in p and p["resolution"] is None, p
@@ -138,6 +138,13 @@ async def main():
     # it wasn't syncing, so the queued text may be stale: catch-up renders 105 again from Discord instead
     assert p["to_github"] == [] and p["relayed"] == ["103"], p
     assert ctx.send.call_args[0][0].startswith("Reopening"), ctx.send.call_args
+    # so linking another post to the issue's new address finds this one, before the worker has run
+    other_thread = mock.MagicMock(spec=discord.Thread, id=400, parent_id=1, last_message_id=400)
+    other_thread.fetch_message = mock.AsyncMock(return_value=msg(400, A))
+    cog.config.guild.return_value.forums = mock.AsyncMock(return_value={"1": {}})
+    cog.config.guild.return_value.posts = mock.AsyncMock(return_value=guild["posts"])
+    await ForumIssues.fi_link.callback(cog, ctx, other_thread, "o/new#9")
+    assert "<#100> already follows" in ctx.send.call_args[0][0], ctx.send.call_args
 
     # fi link again to the same issue: a queued comment's messages aren't reused (they may have been edited or
     # deleted while unlinked), so they leave relayed for catch-up to render again; pending edits and held text stay.
