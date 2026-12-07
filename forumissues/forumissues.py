@@ -1208,7 +1208,9 @@ class ForumIssues(commands.Cog):
             p["to_github"].append(await self.relay(gh, p, batch))
             p.setdefault("relayed", []).extend(str(m.id) for m in batch)
             # Who to ping when a GitHub comment replies to one; None once they ask for their data to be deleted.
-            p.setdefault("authors", {}).update({str(m.id): str(m.author.id) for m in batch})
+            # A message sent again after its author's data was deleted (fi reopen, fi link) stays unpinged.
+            authors = p.setdefault("authors", {})
+            authors.update({str(m.id): str(m.author.id) for m in batch if authors.get(str(m.id), "") is not None})
             p["cursor"] = str(max(int(p["cursor"]), batch[-1].id))
             batch.clear()
             await self.save(p)
@@ -2002,10 +2004,13 @@ class ForumIssues(commands.Cog):
         # Where the post's old issue is now: one transferred while the post wasn't synced is still the same issue.
         old = (await self.config.guild(ctx.guild).posts()).get(str(thread.id)) or {}
         at = now = (old.get("repo"), old.get("issue_number"))
+        renamed = False  # a renamed repo keeps its PRs, so comments sent to them are found under the new name
         if at[1] and (at[0].lower(), at[1]) != (p["repo"].lower(), p["issue_number"]):
             try:
                 o = await gh.issue(*at)
-                now = (o["repository_url"].split("/repos/", 1)[1], o["number"])
+                to = (o["repository_url"].split("/repos/", 1)[1], o["number"])
+                renamed = to[0].lower() != at[0].lower() and await gh.renamed(at[0])
+                now = to
             except GitHubError:
                 pass  # can't tell, so it counts as another issue
         async with self.lock:
@@ -2022,7 +2027,7 @@ class ForumIssues(commands.Cog):
                 # Linked again to the same issue: what it has isn't copied twice. Pending edits to sent comments
                 # carry on, with held text, which sync_edit renders again itself, and the issues it looks in.
                 self.drop_stale(was)
-                if (at[0].lower(), at[1]) != (p["repo"].lower(), p["issue_number"]):  # moved: as relocate() does
+                if (at[0].lower(), at[1]) != (p["repo"].lower(), p["issue_number"]) and not renamed:  # as relocate()
                     was["followed"] = was.get("followed", []) + [[at[0], x] for x in was.pop("sent_to", []) if x != at[1]]
                 p.update({k: was[k] for k in ("relayed", "edits", "held", "authors", "followed", "sent_to", "origin")
                           if k in was})

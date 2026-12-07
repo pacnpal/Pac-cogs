@@ -70,6 +70,10 @@ async def main():
     assert p["to_github"] == ["100,102", "105"], p["to_github"]
     assert not p.get("resolve") and not p.get("offers"), p
     assert "catchup" not in p and p["cursor"] == "106", p
+    # Sent again after its author's data was deleted (fi reopen drops queued text): the erased author stays erased.
+    p = {"thread_id": "100", "cursor": "99", "to_github": [], "authors": {"105": None}}
+    await cog.flush(None, p, [msg(105, A), msg(106, POSTER)])
+    assert p["authors"] == {"105": None, "106": str(POSTER)}, p
 
     # An unlinked post's opening message is the issue body, so it isn't copied again.
     p = {"thread_id": "100", "guild_id": "5", "creator_id": str(POSTER), "to_github": []}
@@ -189,6 +193,14 @@ async def main():
     q = saved["100"]
     assert q["relayed"] == ["101"] and not q["linked"] and q["cursor"] == "100" and q["catchup"] == "106", q
     assert q["followed"] == [["o/r0", 5]] and "sent_to" not in q, q
+    # Renamed instead: the PRs moved with the repo, so comments sent to them are still found under the new name.
+    was = {"thread_id": "100", "repo": "o/r0", "issue_number": 3, "gave_up": True, "relayed": ["101"], "edits": {},
+           "sent_to": [2, 5]}
+    posts.return_value = {"100": was}
+    gh.renamed = mock.AsyncMock(return_value=True)
+    await ForumIssues.fi_link.callback(cog, ctx, thread, "o/r#3")
+    q = saved["100"]
+    assert q["sent_to"] == [2, 5] and not q.get("followed"), q
     print("forumissues catchup ok")
 
 
