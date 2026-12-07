@@ -2009,7 +2009,9 @@ class ForumIssues(commands.Cog):
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             was = posts.get(str(thread.id))
             if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
-                p["relayed"] = was.get("relayed", [])  # linked again to the same issue: what it has isn't copied twice
+                # Linked again to the same issue: what it has isn't copied twice, and what was still queued
+                # (counted as relayed once queued) still goes.
+                p["relayed"], p["to_github"] = was.get("relayed", []), was.get("to_github", [])
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
@@ -2060,6 +2062,10 @@ class ForumIssues(commands.Cog):
                 for key in ("gave_up", "failures", "retired", "resolve", "waiting", "offers"):
                     p.pop(key, None)
                 if closed:  # to_github reopens it and comments, retrying until both land, as for Still broken
+                    # Handled: process() runs first, and must neither follow a duplicate closure (which would drop
+                    # the reopen) nor send a resolved notice for a closure being undone.
+                    if issue["closed_at"] not in p["notified_closures"]:
+                        p["notified_closures"].append(issue["closed_at"])
                     p["reopen"] = {"id": str(ctx.message.id), "url": message_url(p, thread.id), "mod": True,
                                    "name": ctx.author.name, "user": str(ctx.author.id), "closed_at": issue["closed_at"]}
                 self.catch_up(p, thread)

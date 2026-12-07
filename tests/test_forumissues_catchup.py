@@ -86,7 +86,7 @@ async def main():
     # is queued for the worker, which retries it and its comment until both land.
     thread.last_message_id, thread.mention = 106, "<#100>"
     p = {"thread_id": "100", "guild_id": "5", "forum_id": "1", "repo": "o/old", "issue_number": 3, "gave_up": True,
-         "resolve": {"id": "1"}, "waiting": {"since": 0}}
+         "resolve": {"id": "1"}, "waiting": {"since": 0}, "notified_closures": []}
     other = {"thread_id": "200", "forum_id": "1", "repo": "O/new", "issue_number": 9}
     guild = {"forums": {"1": {}}, "posts": {"100": p, "200": other}}
 
@@ -112,6 +112,7 @@ async def main():
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     assert not any(k in p for k in ("gave_up", "resolve", "waiting")), p
     assert p["reopen"]["mod"] and p["reopen"]["closed_at"] == "T" and p["catchup"] == "106", p
+    assert p["notified_closures"] == ["T"], p  # so process() won't follow a duplicate closure and drop the reopen
     assert ctx.send.call_args[0][0].startswith("Reopening"), ctx.send.call_args
     print("forumissues catchup ok")
 
