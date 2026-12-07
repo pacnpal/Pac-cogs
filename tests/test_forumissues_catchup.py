@@ -107,6 +107,16 @@ async def main():
     ctx = mock.MagicMock(guild=mock.MagicMock(id=5), author=mock.MagicMock(id=42), message=mock.MagicMock(id=7))
     ctx.author.name = "mod"
     ctx.send = mock.AsyncMock()
+    async def relinked(*a):  # another moderator relinks the post while the issue is being read
+        guild["posts"]["100"] = {**p, "issue_number": 4}
+        return {"repository_url": "https://api.github.com/repos/o/old", "number": 3, "state": "closed",
+                "closed_at": "T", "html_url": "u"}
+    cog.github = mock.AsyncMock(return_value=mock.MagicMock(issue=relinked))
+    await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    q = guild["posts"]["100"]
+    assert "changed while" in ctx.send.call_args[0][0] and "reopen" not in q and q.get("gave_up"), q
+    guild["posts"]["100"] = p
+    cog.github = mock.AsyncMock(return_value=gh)
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     assert "<#200> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
     other["gave_up"] = True
@@ -122,7 +132,7 @@ async def main():
     # deleted while unlinked), so they leave relayed for catch-up to render again; pending edits and held text stay.
     was = {"thread_id": "100", "repo": "o/r", "issue_number": 3, "gave_up": True, "relayed": ["101", "102", "103"],
            "to_github": ["> q\n\n<!-- discord-message:102 --><!-- discord-message:103 -->"],
-           "edits": {"101": False, "102": True}, "held": {"104": "x"}}
+           "edits": {"101": False, "102": True}, "held": {"104": "x"}, "followed": [["o/dup", 1]], "sent_to": [2]}
     saved = {}
     posts = mock.AsyncMock(return_value={"100": was})
     posts.set_raw = mock.AsyncMock(side_effect=lambda k, value: saved.update({k: value}))
@@ -137,6 +147,7 @@ async def main():
     await ForumIssues.fi_link.callback(cog, ctx, thread, "o/r#3")
     q = saved["100"]
     assert q["relayed"] == ["101"] and q["edits"] == {"101": False} and q["held"] == {"104": "x"}, q
+    assert q["followed"] == [["o/dup", 1]] and q["sent_to"] == [2], q  # where sync_edit finds the older comments
     assert q["to_github"] == [] and q["catchup"] == "106" and q["cursor"] == "99", q
     print("forumissues catchup ok")
 

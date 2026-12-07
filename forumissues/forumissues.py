@@ -2010,9 +2010,9 @@ class ForumIssues(commands.Cog):
             was = posts.get(str(thread.id))
             if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
                 # Linked again to the same issue: what it has isn't copied twice. Pending edits to sent comments
-                # carry on, with held text, which sync_edit renders again itself.
+                # carry on, with held text, which sync_edit renders again itself, and the issues it looks in.
                 self.drop_stale(was)
-                p.update(relayed=was["relayed"], edits=was["edits"], held=was.get("held", {}))
+                p.update({k: was[k] for k in ("relayed", "edits", "held", "followed", "sent_to") if k in was})
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
@@ -2062,10 +2062,13 @@ class ForumIssues(commands.Cog):
         async with self.lock:
             # Read again under the lock, which fi link and fi retry hold too, so two of them can't both pass.
             every = await self.config.all_guilds()
-            if str(thread.id) not in every.get(ctx.guild.id, {}).get("posts", {}):
+            cur = every.get(ctx.guild.id, {}).get("posts", {}).get(str(thread.id))
+            if not cur:
                 return await ctx.send("That post isn't tracked any more.")
+            if (cur["repo"], cur.get("issue_number")) != (p["repo"], p["issue_number"]):
+                return await ctx.send("That post's issue changed while I looked it up, so nothing changed. Run it again.")
             # As in fi retry: a post following a duplicate's original may share it.
-            other = not every[ctx.guild.id]["posts"][str(thread.id)].get("origin") and \
+            other = not cur.get("origin") and \
                 self.follower(every, repo, n, str(thread.id))
             if other:
                 return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
