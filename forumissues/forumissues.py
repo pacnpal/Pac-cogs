@@ -2009,19 +2009,23 @@ class ForumIssues(commands.Cog):
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             was = posts.get(str(thread.id))
             if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
-                # Linked again to the same issue: what it has isn't copied twice. Queued text was rendered before
-                # the unlink, and edits and deletes since weren't recorded, so it isn't reused: its messages leave
-                # relayed and catch-up renders them again from Discord. Pending edits to sent comments carry on, with
-                # held text, which sync_edit renders again itself.
-                queued = {i for b in was.get("to_github", [])
-                          for i in re.findall(r"discord-message:(\d+)", b.rsplit("\n", 1)[-1])}
-                p["relayed"] = [i for i in was.get("relayed", []) if i not in queued]
-                p["edits"] = {k: v for k, v in was.get("edits", {}).items() if k not in queued}
-                p["held"] = was.get("held", {})
+                # Linked again to the same issue: what it has isn't copied twice. Pending edits to sent comments
+                # carry on, with held text, which sync_edit renders again itself.
+                self.drop_stale(was)
+                p.update(relayed=was["relayed"], edits=was["edits"], held=was.get("held", {}))
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
         await ctx.send(f"{thread.mention} now follows <{issue['html_url']}>. Copying the post's messages to it.")
+
+    @staticmethod
+    def drop_stale(p: dict) -> None:
+        """For a post that wasn't syncing: its queued text was rendered before, and edits and deletes since weren't
+        recorded, so it isn't reused. Its messages leave relayed, and catch-up renders them again from Discord."""
+        queued = {i for b in p.get("to_github", []) for i in re.findall(r"discord-message:(\d+)", b.rsplit("\n", 1)[-1])}
+        p["to_github"] = []
+        p["relayed"] = [i for i in p.get("relayed", []) if i not in queued]
+        p["edits"] = {k: v for k, v in p.get("edits", {}).items() if k not in queued}
 
     @staticmethod
     def catch_up(p: dict, thread: discord.Thread) -> None:
@@ -2054,16 +2058,21 @@ class ForumIssues(commands.Cog):
             return await ctx.send(f"Couldn't read the issue, so nothing changed: {e}")
         # Where it is now: issue() follows a transfer or rename, and the next poll moves the post there too.
         repo, n = issue["repository_url"].split("/repos/", 1)[1], issue["number"]
-        # As in fi retry: a post following a duplicate's original may share it.
-        other = not p.get("origin") and self.follower(every, repo, n, str(thread.id))
-        if other:
-            return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
         closed = issue.get("state") == "closed"
         async with self.lock:
+            # Read again under the lock, which fi link and fi retry hold too, so two of them can't both pass.
+            every = await self.config.all_guilds()
+            if str(thread.id) not in every.get(ctx.guild.id, {}).get("posts", {}):
+                return await ctx.send("That post isn't tracked any more.")
+            # As in fi retry: a post following a duplicate's original may share it.
+            other = not every[ctx.guild.id]["posts"][str(thread.id)].get("origin") and \
+                self.follower(every, repo, n, str(thread.id))
+            if other:
+                return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
             async with self.config.guild(ctx.guild).posts() as posts:
-                p = posts.get(str(thread.id))
-                if p is None:
-                    return await ctx.send("That post isn't tracked any more.")
+                p = posts[str(thread.id)]
+                if p.get("gave_up"):
+                    self.drop_stale(p)
                 # A close still owed (a press whose comment failed, a timed-out wait) would undo the reopen.
                 for key in ("gave_up", "failures", "retired", "resolve", "waiting", "offers"):
                     p.pop(key, None)
