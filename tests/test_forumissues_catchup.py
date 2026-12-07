@@ -4,6 +4,7 @@ whatever the relay mode, and an old "resolved" doesn't close the issue.
 Run from the repo root: python tests/test_forumissues_catchup.py
 """
 import asyncio
+import copy
 import sys
 import types
 from pathlib import Path
@@ -94,14 +95,18 @@ async def main():
     stale = {"thread_id": "300", "forum_id": "1", "repo": "o/old", "issue_number": 3}
     guild = {"forums": {"1": {}}, "posts": {"100": p, "200": other, "300": stale}}
 
+    # Config hands out copies and keeps only what's written back, so a change that isn't saved is lost.
     class Posts:
         async def __aenter__(self):
-            return guild["posts"]
+            self.v = copy.deepcopy(guild["posts"])
+            return self.v
 
         async def __aexit__(self, *a):
+            guild["posts"] = self.v
             return False
     cog.lock, cog.hot, cog.queue = asyncio.Lock(), {}, asyncio.Queue()
-    cog.config.all_guilds = mock.AsyncMock(return_value={5: guild})
+    cog.config.all_guilds = mock.AsyncMock(side_effect=lambda: copy.deepcopy({5: guild}))
+    cog.save = mock.AsyncMock(side_effect=lambda q: guild["posts"].__setitem__(q["thread_id"], copy.deepcopy(q)))
     cog.config.guild.return_value.posts = lambda: Posts()
     gh = mock.MagicMock()
     gh.issue = mock.AsyncMock(return_value={"repository_url": "https://api.github.com/repos/o/new", "number": 9,
@@ -121,13 +126,14 @@ async def main():
     guild["posts"]["100"] = p
     cog.github = mock.AsyncMock(return_value=gh)
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
-    assert "<#200> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
-    other["gave_up"] = True
+    assert "<#200> follows" in ctx.send.call_args[0][0] and guild["posts"]["100"].get("gave_up"), ctx.send.call_args
+    guild["posts"]["200"]["gave_up"] = True
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
-    assert "<#300> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
-    stale["gave_up"] = True
+    assert "<#300> follows" in ctx.send.call_args[0][0] and guild["posts"]["100"].get("gave_up"), ctx.send.call_args
+    guild["posts"]["300"]["gave_up"] = True
     gh.renamed = mock.AsyncMock(return_value=False)  # a transfer, not a rename
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    p = guild["posts"]["100"]  # what was stored
     # the issue moved: the post goes where it is now before the lock lets a fi link look for followers
     assert (p["repo"], p["issue_number"]) == ("o/new", 9), p
     # a confirm reopen left pending would start a new wait that closes it again; the resolved notice is moot
@@ -142,7 +148,7 @@ async def main():
     other_thread = mock.MagicMock(spec=discord.Thread, id=400, parent_id=1, last_message_id=400)
     other_thread.fetch_message = mock.AsyncMock(return_value=msg(400, A))
     cog.config.guild.return_value.forums = mock.AsyncMock(return_value={"1": {}})
-    cog.config.guild.return_value.posts = mock.AsyncMock(return_value=guild["posts"])
+    cog.config.guild.return_value.posts = mock.AsyncMock(side_effect=lambda: copy.deepcopy(guild["posts"]))
     await ForumIssues.fi_link.callback(cog, ctx, other_thread, "o/new#9")
     assert "<#100> already follows" in ctx.send.call_args[0][0], ctx.send.call_args
 
