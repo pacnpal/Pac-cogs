@@ -87,9 +87,12 @@ async def main():
     thread.last_message_id, thread.mention = 106, "<#100>"
     p = {"thread_id": "100", "guild_id": "5", "forum_id": "1", "repo": "o/old", "issue_number": 3, "gave_up": True,
          "resolve": {"id": "1"}, "waiting": {"since": 0}, "notified_closures": [], "relayed": ["103", "105"],
+         "reopening": "S", "reopen_note": "S", "resolution": {"closed_at": "T", "content": "x"},
          "to_github": ["> q\n\n<!-- discord-message:105 -->"]}
     other = {"thread_id": "200", "forum_id": "1", "repo": "O/new", "issue_number": 9}
-    guild = {"forums": {"1": {}}, "posts": {"100": p, "200": other}}
+    # a post fi reopen already enabled for the same moved issue, which the worker hasn't moved yet
+    stale = {"thread_id": "300", "forum_id": "1", "repo": "o/old", "issue_number": 3}
+    guild = {"forums": {"1": {}}, "posts": {"100": p, "200": other, "300": stale}}
 
     class Posts:
         async def __aenter__(self):
@@ -121,7 +124,12 @@ async def main():
     assert "<#200> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
     other["gave_up"] = True
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
-    assert not any(k in p for k in ("gave_up", "resolve", "waiting")), p
+    assert "<#300> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
+    stale["gave_up"] = True
+    await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    # a confirm reopen left pending would start a new wait that closes it again; the resolved notice is moot
+    assert not any(k in p for k in ("gave_up", "resolve", "waiting", "reopening", "reopen_note")), p
+    assert "resolution" in p and p["resolution"] is None, p
     assert p["reopen"]["mod"] and p["reopen"]["closed_at"] == "T" and p["catchup"] == "106", p
     assert p["notified_closures"] == ["T"], p  # so process() won't follow a duplicate closure and drop the reopen
     # it wasn't syncing, so the queued text may be stale: catch-up renders 105 again from Discord instead
@@ -131,6 +139,7 @@ async def main():
     # fi link again to the same issue: a queued comment's messages aren't reused (they may have been edited or
     # deleted while unlinked), so they leave relayed for catch-up to render again; pending edits and held text stay.
     was = {"thread_id": "100", "repo": "o/r", "issue_number": 3, "gave_up": True, "relayed": ["101", "102", "103"],
+           "linked": True, "authors": {"101": None},
            "to_github": ["> q\n\n<!-- discord-message:102 --><!-- discord-message:103 -->"],
            "edits": {"101": False, "102": True}, "held": {"104": "x"}, "followed": [["o/dup", 1]], "sent_to": [2]}
     saved = {}
@@ -148,7 +157,18 @@ async def main():
     q = saved["100"]
     assert q["relayed"] == ["101"] and q["edits"] == {"101": False} and q["held"] == {"104": "x"}, q
     assert q["followed"] == [["o/dup", 1]] and q["sent_to"] == [2], q  # where sync_edit finds the older comments
+    assert q["authors"] == {"101": None}, q  # an erased author stays unpinged
     assert q["to_github"] == [] and q["catchup"] == "106" and q["cursor"] == "99", q
+
+    # The post opened this issue itself: its opening message is the body, so it isn't copied as a comment too,
+    # and the issue moved while the post was unlinked, so where it sent comments before becomes followed.
+    was = {"thread_id": "100", "repo": "o/r0", "issue_number": 2, "gave_up": True, "relayed": ["101"], "edits": {},
+           "sent_to": [2, 5]}
+    posts.return_value = {"100": was}
+    await ForumIssues.fi_link.callback(cog, ctx, thread, "o/r#3")
+    q = saved["100"]
+    assert q["relayed"] == ["101"] and not q["linked"] and q["cursor"] == "100" and q["catchup"] == "106", q
+    assert q["followed"] == [["o/r0", 5]] and "sent_to" not in q, q
     print("forumissues catchup ok")
 
 

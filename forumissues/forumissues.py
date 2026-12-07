@@ -1999,6 +1999,15 @@ class ForumIssues(commands.Cog):
              "notified_closures": [issue["closed_at"]] if issue.get("closed_at") else [], "resolution": None,
              "cursor": "", "to_github": [], "to_discord": []}
         self.catch_up(p, thread)
+        # Where the post's old issue is now: one transferred while the post wasn't synced is still the same issue.
+        old = (await self.config.guild(ctx.guild).posts()).get(str(thread.id)) or {}
+        at = now = (old.get("repo"), old.get("issue_number"))
+        if at[1] and (at[0].lower(), at[1]) != (p["repo"].lower(), p["issue_number"]):
+            try:
+                o = await gh.issue(*at)
+                now = (o["repository_url"].split("/repos/", 1)[1], o["number"])
+            except GitHubError:
+                pass  # can't tell, so it counts as another issue
         async with self.lock:
             posts = await self.config.guild(ctx.guild).posts()
             if str(thread.id) in posts and not posts[str(thread.id)].get("gave_up"):
@@ -2008,11 +2017,18 @@ class ForumIssues(commands.Cog):
             if other:
                 return await ctx.send(f"<#{other}> already follows that issue, and both would get every comment.")
             was = posts.get(str(thread.id))
-            if was and (was["repo"].lower(), was["issue_number"]) == (p["repo"].lower(), p["issue_number"]):
+            if was and (was["repo"], was["issue_number"]) == at and \
+                    (now[0].lower(), now[1]) == (p["repo"].lower(), p["issue_number"]):
                 # Linked again to the same issue: what it has isn't copied twice. Pending edits to sent comments
                 # carry on, with held text, which sync_edit renders again itself, and the issues it looks in.
                 self.drop_stale(was)
-                p.update({k: was[k] for k in ("relayed", "edits", "held", "followed", "sent_to") if k in was})
+                if (at[0].lower(), at[1]) != (p["repo"].lower(), p["issue_number"]):  # moved: as relocate() does
+                    was["followed"] = was.get("followed", []) + [[at[0], x] for x in was.pop("sent_to", []) if x != at[1]]
+                p.update({k: was[k] for k in ("relayed", "edits", "held", "authors", "followed", "sent_to", "origin")
+                          if k in was})
+                # A post that opened this issue has its opening message in the body already, and edits keep going there.
+                p["linked"] = bool(was.get("linked"))
+                self.catch_up(p, thread)
             await self.baseline(gh, p)  # sets an unwatched repo's cursor; a linked PR's comments from before stay out
             await self.config.guild(ctx.guild).posts.set_raw(str(thread.id), value=p)
         self.enqueue(thread.id)
@@ -2067,17 +2083,20 @@ class ForumIssues(commands.Cog):
                 return await ctx.send("That post isn't tracked any more.")
             if (cur["repo"], cur.get("issue_number")) != (p["repo"], p["issue_number"]):
                 return await ctx.send("That post's issue changed while I looked it up, so nothing changed. Run it again.")
-            # As in fi retry: a post following a duplicate's original may share it.
-            other = not cur.get("origin") and \
-                self.follower(every, repo, n, str(thread.id))
+            # As in fi retry: a post following a duplicate's original may share it. Where the post still points
+            # counts too: another post enabled for the same moved issue hasn't been moved by the worker yet.
+            other = not cur.get("origin") and (self.follower(every, repo, n, str(thread.id)) or
+                                               self.follower(every, cur["repo"], cur["issue_number"], str(thread.id)))
             if other:
                 return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts[str(thread.id)]
                 if p.get("gave_up"):
                     self.drop_stale(p)
-                # A close still owed (a press whose comment failed, a timed-out wait) would undo the reopen.
-                for key in ("gave_up", "failures", "retired", "resolve", "waiting", "offers"):
+                # A close still owed (a press whose comment failed, a timed-out wait, a confirm reopen that
+                # starts a new wait) would undo the reopen, and the resolved notice is for a closure being undone.
+                p["resolution"] = None  # kept as a key: process() reads it directly
+                for key in ("gave_up", "failures", "retired", "resolve", "waiting", "offers", "reopening", "reopen_note"):
                     p.pop(key, None)
                 if closed:  # to_github reopens it and comments, retrying until both land, as for Still broken
                     # Handled: process() runs first, and must neither follow a duplicate closure (which would drop

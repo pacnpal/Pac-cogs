@@ -149,7 +149,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi holdwords <forum> [words...]` | Admin | Words that hold a GitHub comment back from the post. Default `claude anthropic`; `none` turns it off |
 | `[p]fi statustags <forum> <true/false>` | Admin | Keep a status tag on each post. Off by default |
 | `[p]fi testhint <forum> [text]` | Admin | A line on the merge notice saying how to get the fix. No text removes it |
-| `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue and copy the messages already in it, the opening one included, whatever the relay mode. Takes the issue URL too |
+| `[p]fi link <post> <owner/repo#N>` | Admin | Attach a post to an existing issue and copy the messages already in it, the opening one included, whatever the relay mode. A post linked again to the issue it opened keeps its opening message in the issue body. Takes the issue URL too |
 | `[p]fi reopen <post>` | Admin | Reopen a post's issue on GitHub, resume syncing the post, and copy every message in it that isn't on GitHub yet |
 | `[p]fi unlink <post>` | Admin | Stop syncing a post with its issue. Either can then be linked again with `fi link` |
 | `[p]fi retry <post>` | Admin | Try a post again after the cog gave up, a limit refused it, or an issue create was uncertain |
