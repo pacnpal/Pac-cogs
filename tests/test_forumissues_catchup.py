@@ -126,7 +126,10 @@ async def main():
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
     assert "<#300> follows" in ctx.send.call_args[0][0] and p.get("gave_up"), ctx.send.call_args
     stale["gave_up"] = True
+    cog.relocate = mock.AsyncMock()
     await ForumIssues.fi_reopen.callback(cog, ctx, thread)
+    # the issue moved: the post goes where it is now before the lock lets a fi link look for followers
+    assert cog.relocate.await_args.args[2:4] == ({}, "o/new"), cog.relocate.await_args
     # a confirm reopen left pending would start a new wait that closes it again; the resolved notice is moot
     assert not any(k in p for k in ("gave_up", "resolve", "waiting", "reopening", "reopen_note")), p
     assert "resolution" in p and p["resolution"] is None, p

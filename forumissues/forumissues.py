@@ -2089,6 +2089,13 @@ class ForumIssues(commands.Cog):
                                                self.follower(every, cur["repo"], cur["issue_number"], str(thread.id)))
             if other:
                 return await ctx.send(f"<#{other}> follows that issue now, and both would get every comment.")
+            forum = every[ctx.guild.id].get("forums", {}).get(cur["forum_id"])
+            if forum is not None and (repo.lower(), n) != (cur["repo"].lower(), cur["issue_number"]):
+                # Moved now, as the worker would, so a fi link meanwhile finds this post where the issue is.
+                try:
+                    await self.relocate(gh, cur, forum, repo, issue)
+                except GitHubError as e:
+                    return await ctx.send(f"Couldn't follow the issue to where it moved, so nothing changed: {e}")
             async with self.config.guild(ctx.guild).posts() as posts:
                 p = posts[str(thread.id)]
                 if p.get("gave_up"):
