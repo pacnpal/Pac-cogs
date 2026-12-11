@@ -133,7 +133,8 @@ class Overseerr(commands.Cog):
                     ephemeral=True
                 )
                 return
-            elif "Requested" in status:
+            # For TV, let Overseerr deduplicate individual seasons below.
+            elif media_type == 'movie' and "Requested" in status:
                 await select_interaction.response.send_message(
                     f"'{title}' has already been requested. No need to request again!",
                     ephemeral=True
@@ -158,11 +159,23 @@ class Overseerr(commands.Cog):
                         await select_interaction.response.send_message(
                             f"Successfully requested {media_type} '{title}'! Request ID: {request_id}"
                         )
-                    else:
-                        await select_interaction.response.send_message(
-                            f"Failed to request {media_type} '{title}'. Please try again later.",
-                            ephemeral=True
-                        )
+                        return
+                    if media_type == 'tv' and resp.status == 202:
+                        # Overseerr and Seerr use 202 for a no-seasons result.
+                        try:
+                            details = await resp.json()
+                        except (aiohttp.ContentTypeError, ValueError):
+                            details = None
+                        if isinstance(details, dict) and details.get('message') == "No seasons available to request":
+                            await select_interaction.response.send_message(
+                                f"No additional seasons of '{title}' are available to request.",
+                                ephemeral=True
+                            )
+                            return
+                    await select_interaction.response.send_message(
+                        f"Failed to request {media_type} '{title}'. Please try again later.",
+                        ephemeral=True
+                    )
 
         select.callback = select_callback
         view = discord.ui.View()
