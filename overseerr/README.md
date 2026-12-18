@@ -1,6 +1,6 @@
 # Overseerr Cog for Red Discord Bot
 
-This cog allows interaction with [Overseerr](https://overseerr.dev/) directly from Discord. Users can search for movies or TV shows, request them, and have admins approve requests. It's designed for servers with Overseerr set up for managing media requests. Supports both traditional prefix commands and slash commands.
+This cog allows interaction with [Overseerr](https://overseerr.dev/) directly from Discord. Users can search for movies or TV shows, request them, and manually approve pending requests if they have the configured Discord role. It's designed for servers with Overseerr set up for managing media requests. Supports both traditional prefix commands and slash commands.
 
 ## Installation
 
@@ -57,7 +57,7 @@ Before using the cog, you need to configure it. You can use either prefix comman
     ```
     The cog doesn't delete the prefix command's message, so delete it yourself or use the slash command, which doesn't show the key to others.
 
-3. (Optional) Set the name of the role allowed to approve requests. The default is `Overseerr Admin`:
+3. (Optional) Set the name of the Discord role allowed to use the manual approval command. The default is `Overseerr Admin`:
     ```
     [p]setadminrole Media Approvers
     ```
@@ -89,11 +89,11 @@ This will:
 
 TV requests ask for every season. If a show is partially available, Overseerr only requests the seasons it doesn't have yet.
 
-Only the person who ran the command can use the menu. Requests are sent with the configured API key, so Overseerr records them under that key's user, not the Discord user.
+Only the person who ran the command can use the menu. The cog submits requests using the configured instance API key, not as the Discord user. Overseerr handles the request as the instance administrator and can approve it immediately. The Discord approval role does not put new requests in a queue. The cog's success message confirms submission, not whether the request is pending or already approved.
 
 ### Approving Requests
 
-Members with the approval role (see `setadminrole`) can approve requests using the command below. It only works in a server, not in DMs, because it checks your roles.
+Members with the approval role (see `setadminrole`) can use the command below to manually approve a pending request. It only works in a server, not in DMs, because it checks your roles.
 
 ```
 [p]approve request_id
@@ -108,7 +108,7 @@ or
 - **Interactive Media Selection**: Users get a dropdown menu of search results with detailed information
 - **Smart Status Checking**: Automatically checks if media is already available or requested
 - **Detailed Results**: Shows media type, release date, and availability status for each result
-- **Admin Approval System**: Role-based approval system for managing requests
+- **Manual Approval Command**: A configured Discord role can approve pending requests
 - **Full API Integration**: Direct integration with Overseerr's API for real-time status updates
 - **Hybrid Commands**: Supports both traditional prefix commands and Discord slash commands
 - **Error Handling**: Comprehensive error messages and user feedback
@@ -130,7 +130,7 @@ These need Red's admin role, or the server owner or bot owner.
   - Example: `[p]setapikey 4OK6WLU8Fv2T...` or `/setapikey 4OK6WLU8Fv2T...`
 
 - **`[p]setadminrole <role_name>`** or **`/setadminrole <role_name>`**
-  - Set the name of the role that can approve requests. Default `Overseerr Admin`. The role is matched by name in whichever server `approve` is used
+  - Set the name of the role that can use the manual approval command. Default `Overseerr Admin`. The role is matched by name in whichever server `approve` is used
   - Example: `[p]setadminrole Overseerr Admin` or `/setadminrole Overseerr Admin`
 
 ### User Commands
@@ -141,7 +141,7 @@ These need Red's admin role, or the server owner or bot owner.
   - Example: `[p]request The Matrix` or `/request The Matrix`
 
 - **`[p]approve <request_id>`** or **`/approve <request_id>`**
-  - Approve a media request (requires the role set with `setadminrole`, server only)
+  - Manually approve a pending media request (requires the role set with `setadminrole`, server only)
   - Example: `[p]approve 123` or `/approve 123`
 
 ## Support
