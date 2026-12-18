@@ -1564,16 +1564,15 @@ class ForumIssues(commands.Cog):
         # The App's own comments carry Discord text and must not echo back.
         if login.lower() == f"{slug}[bot]".lower() or SKIP in body:
             return False
-        every = forum.get("relay") in AUTO
-        # On a linked pull request, bots (CI, review tools) only get through by mentioning the App,
-        # and even then only from a repo member or collaborator (checked below).
+        # In any relay mode, only comments mentioning the App (or from a listed agent) reach Discord,
+        # and only from a repo member or collaborator (checked below).
         on_pr = number in p.get("prs", []) and number != p["issue_number"]
         if p["issue_number"] != number and not on_pr:
             return False
         # Listed agents always come through, so an AI agent's replies reach the poster on a PR too.
         names = agents(forum)
         agent = login.lower() in names
-        if not (mentions(slug, body) or agent or (every and not (on_pr and c["user"].get("type") == "Bot"))):
+        if not (mentions(slug, body) or agent):
             return False
         if not agent and c.get("author_association") not in TRUSTED:
             log.info("left out %s's comment %s: not a member or collaborator of %s", login, c["html_url"], p["repo"])
@@ -1755,12 +1754,12 @@ class ForumIssues(commands.Cog):
     async def fi_relay(self, ctx: commands.Context, forum: discord.ForumChannel, mode: str) -> None:
         """Choose which messages cross between a post and its issue: `mentions` (default), `poster` or `all`.
 
-        `all`: every reply in the post goes to GitHub, and every comment on the issue comes back.
+        `all`: every reply in the post goes to GitHub.
         `poster`: like `all`, except only the poster's replies go without a mention.
-        Comments come back only from the repo's owners, members and collaborators, and from agents.
+        In every mode, a GitHub comment comes back only when it mentions the App or comes from an agent,
+        and only from the repo's owners, members and collaborators.
         In `poster` and `all`, once a pull request that says it fixes the issue ("Fixes #N") is open,
-        replies go to the pull request and its comments come back too, except bots' unless they're a
-        listed agent.
+        replies go to the pull request, and its comments that mention the App come back too.
         """
         mode = mode.lower()
         if mode not in ("mentions", "poster", "all"):
@@ -1771,9 +1770,9 @@ class ForumIssues(commands.Cog):
                     return await ctx.send("That forum is not watched.")
                 forums[str(forum.id)]["relay"] = mode
         await ctx.send(f"{forum.mention} now relays " + (
-            "every reply and comment." if mode == "all" else
-            "the poster's replies, other replies that mention the bot, and every comment." if mode == "poster" else
-            "only messages that mention the bot or the App."))
+            "every reply, and comments that mention the App." if mode == "all" else
+            "the poster's replies, other replies that mention the bot, and comments that mention the App."
+            if mode == "poster" else "only messages that mention the bot or the App."))
 
     @fi.command(name="agent")
     @commands.guild_only()
