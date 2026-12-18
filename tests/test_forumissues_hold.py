@@ -29,14 +29,14 @@ from forumissues.forumissues import HOLD_WORDS, ForumIssues  # noqa: E402
 SLUG = "fi-app"
 
 
-def relay(login, body, forum):
+def relay(login, body, forum, sent=True):
     cog = ForumIssues.__new__(ForumIssues)
     cog.bot = mock.MagicMock()
     p = {"thread_id": "3", "repo": "o/r", "issue_number": 10, "creator_id": "77", "prs": [], "to_discord": []}
     c = {"issue_url": "https://api.github.com/repos/o/r/issues/10", "html_url": "https://github.com/o/r/issues/10#c1",
          "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "body": body,
          "author_association": "NONE" if login.endswith("[bot]") else "MEMBER"}
-    assert cog.from_github(SLUG, p, {"relay": "all", **forum}, c)
+    assert cog.from_github(SLUG, p, {"relay": "all", **forum}, c) is sent
     return p
 
 
@@ -91,11 +91,14 @@ async def commands_and_mods():
 
 
 def main():
-    # a plain reply goes to the post
-    p = relay("maint", "Fixed in 1.2.", {})
+    # even in relay all, a comment that doesn't mention the App stays on GitHub
+    p = relay("maint", "Fixed in 1.2.", {}, sent=False)
+    assert not p["to_discord"] and not p.get("to_mods"), p
+    # one that does goes to the post
+    p = relay("maint", "@fi-app Fixed in 1.2.", {})
     assert p["to_discord"] and not p.get("to_mods"), p
     # one that names the agent goes to the moderators, with the word it matched
-    p = relay("maint", "Asked Claude to look, fixed in 1.2.", {})
+    p = relay("maint", "@fi-app Asked Claude to look, fixed in 1.2.", {})
     assert not p["to_discord"] and "says `claude`" in p["to_mods"][0], p
     # the shown name counts: an agent whose login is the product name is held without a display name
     p = relay("claude[bot]", "Fixed in 1.2.", {"agents": {"claude[bot]": ""}})
@@ -105,7 +108,7 @@ def main():
     text = p["to_discord"][0][0]  # [text, user, reply target]
     assert "**Support**" in text and "claude" not in text.lower(), p
     # a forum with hold words off lets it through
-    p = relay("maint", "Asked Claude to look.", {"hold_words": []})
+    p = relay("maint", "@fi-app Asked Claude to look.", {"hold_words": []})
     assert p["to_discord"] and not p.get("to_mods"), p
     asyncio.run(commands_and_mods())
     print("forumissues hold ok")

@@ -41,7 +41,7 @@ When an issue is closed as a duplicate, the post switches to the original issue 
 
 ## Relaying every message
 
-`[p]fi relay #forum all` drops the mention requirement in both directions. Every reply in the post becomes a comment, and every comment on the issue from the repository's owners, members and collaborators comes back to the post, except the App's own. Comments from anyone else on GitHub are only logged. On a public repository anybody can comment, and relaying them would let a stranger post links into your server with a ping to the poster.
+`[p]fi relay #forum all` drops the mention requirement for Discord. Every reply in the post becomes a comment. GitHub still needs it in every mode: a comment only comes back to the post when it mentions the App as `@APP-SLUG`, or comes from a listed agent, so maintainers can talk on the issue without every comment landing in Discord. Even then it has to come from the repository's owners, members or collaborators. Comments from anyone else on GitHub are only logged. On a public repository anybody can comment, and relaying them would let a stranger post links into your server with a ping to the poster.
 
 `[p]fi relay #forum poster` is the same, except only the poster's replies go to GitHub on their own. Anyone else in the post has to mention the bot, so ten people saying "same here" don't start ten agent runs.
 
@@ -49,7 +49,7 @@ A comment that comes back is a Discord reply. It answers the message named by `<
 
 A comment that contains `<!-- discord-skip -->` never comes back to the post, in any relay mode and from anyone, listed agents included. It's hidden on GitHub. Use it for comments meant only for maintainers, like a long diagnosis an agent posts before it asks the poster anything.
 
-In both modes, once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
+In both modes, once a pull request in the same repository says it fixes the issue (a closing keyword like "Fixes #N" in its title or body) and is open, Discord replies go to that pull request instead of the issue, and its conversation comments that mention the App come back to the post. Bots on the pull request, like CI or review tools, don't come back unless they're a listed agent, since they're never a member or collaborator. Review comments on the diff never do. When the pull request merges or closes, replies go back to the issue. A pull request that only mentions the issue, like "related to #N", doesn't take over. If one pull request fixes two posts' issues, both posts get its comments, and neither poster is pinged for them.
 
 `[p]fi agent #forum "my-agent[bot]=Support"` lists GitHub accounts whose comments always come back to the post, on the issue and on linked pull requests, mention or not, in either relay mode, unless they contain `<!-- discord-skip -->`. Use it for an AI agent that answers as a bot. The part after `=` is the name the account shows under in Discord. Run it with no accounts to clear the list.
 
@@ -140,7 +140,7 @@ For GitHub Enterprise, also run `[p]set api forumissues api_base https://github.
 | `[p]fi add <forum> <owner/repo> [labels...]` | Admin | Watch a forum, or change its repository or labels |
 | `[p]fi remove <forum>` | Admin | Stop watching a forum. Existing issue links are kept. Takes a channel ID too, for a forum that was deleted |
 | `[p]fi confirm <forum> <true/false> [days]` | Admin | Wait for the poster to confirm a fix, with a Resolved button. Off by default. After a merge, a quiet poster's issue closes after `days` (14 at first, kept when left out; 0 never) |
-| `[p]fi relay <forum> <mentions/poster/all>` | Admin | Relay only mentions (default), the poster's replies plus mentions, or every message, including on a linked pull request |
+| `[p]fi relay <forum> <mentions/poster/all>` | Admin | Send only mentions to GitHub (default), the poster's replies plus mentions, or every reply, including to a linked pull request. GitHub comments come back only when they mention the App, in every mode |
 | `[p]fi limits <forum> <cooldown> <min_age> [role]` | Admin | Minutes between a member's issues, minimum account age in days (0 for no limit on either), and a role needed to open issues |
 | `[p]fi ignore <user>` | Admin | Ignore someone's new posts and replies in every watched forum. Run again to undo |
 | `[p]fi trust <user>` | Admin | Let someone resolve and reopen posts, and mark their text on GitHub as trusted. Run again to undo |
