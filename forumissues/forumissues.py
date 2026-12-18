@@ -1013,11 +1013,20 @@ class ForumIssues(commands.Cog):
 
     async def set_buttons(self, p: dict, on: bool) -> None:
         thread = await self.post_thread(p)
-        for mid in p["buttons"]:
-            try:
-                await thread.get_partial_message(int(mid)).edit(view=self.view if on else None)
-            except (discord.NotFound, discord.Forbidden):
-                pass  # deleted, or a locked post; the press handler still checks the issue
+        # A message in an archived post can't be edited (400, code 50083), which held up the post's
+        # resolution notice on every poll. Open it for the edits and archive it again, as set_tag does.
+        archived = thread.archived
+        if archived:
+            await thread.edit(archived=False)
+        try:
+            for mid in p["buttons"]:
+                try:
+                    await thread.get_partial_message(int(mid)).edit(view=self.view if on else None)
+                except (discord.NotFound, discord.Forbidden):
+                    pass  # deleted, or a locked post; the press handler still checks the issue
+        finally:
+            if archived:
+                await thread.edit(archived=True)
         p["buttons_on"] = on
         await self.save(p)
 
