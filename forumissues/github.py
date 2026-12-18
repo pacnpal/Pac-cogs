@@ -55,11 +55,13 @@ class GitHubError(Exception):
     """status 0: sent, outcome unknown. -1: never sent. Otherwise the HTTP status.
     location: where a 301 points, for a transferred issue or a renamed repository."""
 
-    def __init__(self, status: int, detail: str = "", location: str = ""):
+    def __init__(self, status: int, detail: str = "", location: str = "", where: str = ""):
         self.status = status
         self.location = location
         hint = _HINTS.get(status, "request failed; retrying on the next poll")
-        super().__init__(detail or (f"GitHub HTTP {status}: {hint}" if status > 0 else f"GitHub {hint}"))
+        # where is the method and API path (no query, headers or body), so a log says which call failed.
+        on = f" on {where}" if where else ""
+        super().__init__(detail or (f"GitHub HTTP {status}{on}: {hint}" if status > 0 else f"GitHub {hint}"))
 
     @property
     def rejected(self) -> bool:
@@ -192,7 +194,9 @@ class GitHubApp:
                         limited = "rate limit" in (await r.text(errors="replace")).lower()
                     if r.status == 429 or r.status >= 500 or (r.status == 403 and limited):
                         self._backoff(r.headers)
-                    raise GitHubError(r.status, location=r.headers.get("Location", "") if r.status in (301, 308) else "")
+                    where = f"{method} {urlsplit(url).path if url else path}" if (url or path) else method
+                    raise GitHubError(r.status, location=r.headers.get("Location", "") if r.status in (301, 308) else "",
+                                      where=where)
                 if r.status == 204:
                     return None
                 out = await r.json(content_type=None)

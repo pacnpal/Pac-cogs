@@ -133,8 +133,10 @@ def status(p: dict) -> str:
 
 def discord_hint(e: Exception) -> str:
     if isinstance(e, discord.HTTPException):
-        return (f"Discord HTTP {e.status} (code {e.code}): check View Channel, Read Message History, "
-                "Send Messages in Threads, and Manage Threads permissions")
+        # Discord's own error text names the field it rejected; it holds field errors, not message content.
+        detail = " ".join((e.text or "").split())[:300]
+        return (f"Discord HTTP {e.status} (code {e.code}){': ' + detail if detail else ''}: check View Channel, "
+                "Read Message History, Send Messages in Threads, and Manage Threads permissions")
     return f"Discord request failed: {type(e).__name__}"
 
 
@@ -1126,7 +1128,9 @@ class ForumIssues(commands.Cog):
         if sent is None:
             if thread.archived and thread.locked:
                 await thread.edit(archived=False)  # sending unarchives only unlocked posts
-            ids = [u for u in (p["creator_id"], user) if u]
+            # Deduplicated: the poster ping names the creator as user too, and Discord rejects a repeated
+            # ID in allowed_mentions.users with 400 (code 50035), which stalled every queued reply after it.
+            ids = list(dict.fromkeys(u for u in (p["creator_id"], user) if u))
             users = [discord.Object(int(u)) for u in ids] if mention and ids else False
             nonce = hashlib.sha256(f"{p['thread_id']}:{content}".encode()).hexdigest()[:24]
             extra = {"view": view} if view else {}
