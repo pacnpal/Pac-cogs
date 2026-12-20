@@ -87,7 +87,7 @@ This will:
 4. Allow you to select the desired title from the menu
 5. Automatically check if the media is already available or requested before submitting a new request
 
-TV requests ask for every season. If a show is partially available, Overseerr only requests the seasons it doesn't have yet.
+TV requests ask for every season, and Overseerr skips any season that's already available or already requested. If someone has requested season 1, another member can still request the later seasons. When every season is already covered, the cog says there's nothing left to request.
 
 Only the person who ran the command can use the menu. Requests are sent with the configured API key, so Overseerr records them under that key's user, not the Discord user.
 
