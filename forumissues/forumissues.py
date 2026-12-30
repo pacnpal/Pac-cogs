@@ -1203,8 +1203,9 @@ class ForumIssues(commands.Cog):
                               or sum(map(quoted_size, batch + [m])) > BODY_MAX):
                     await self.flush(gh, p, batch)
                 batch.append(m)
-                if poster and sounds_resolved(m.content):
+                if poster and (p.get("issue_state") or ["open"])[0] != "closed" and sounds_resolved(m.content):
                     # Close enough to "resolved" that the poster may think it closed; ask instead of guessing.
+                    # A closed issue has nothing to ask about. process() reads its state just before this scan.
                     p.setdefault("offers", []).append({"view": "resolve", "text": (
                         f"<@{m.author.id}> Sounds like it's working. Want me to close the issue? "
                         f"Press **Resolved**. ({message_url(p, m.id)})")})
