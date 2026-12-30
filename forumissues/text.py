@@ -143,7 +143,7 @@ def says_resolved(content: str, bot_id: int) -> bool:
 # What may stand before "fixed" or "works" when the poster is reporting on the fix: "ah this is", "all seem to be".
 # Any other word there means the sentence is about something else, like "the resolved button" or "bro is working".
 LEAD = frozenset("""ah all and appear appears are awesome be been both can confirm confirmed cool everything finally got great
-    has have hey is issue it look looks nice now oh ok okay one perfect seem seems sweet thank thanks that
+    has have hey is issue it like look looks nice now oh ok okay one perfect seem seems sweet thank thanks that
     these they this those to yay yeah yep yes you yup""".split())
 CAVEAT = re.compile(r"\b(?:although|but|except|if|only|though|unless|until|would)\b")
 UNRESOLVED = re.compile(r"\b(?:never|no longer|not|still)\b|n't\b")
@@ -160,10 +160,10 @@ def sounds_resolved(content: str) -> bool:
         if sentence.endswith("?") or CAVEAT.search(sentence):
             continue
         for clause in re.split(r"[,;:]|\band\b", sentence):
-            m = re.search(r"\b(?:resolved|fixed|works|working(?! (?:on )?(?:it|that|them|this)\b))\b", clause)
+            m = re.search(r"\b(?:resolved|fixed|works|working(?! (?:(?:on )?(?:it|that|them)|on this|this out)\b))\b", clause)
             if m is None:
                 continue
-            lead = re.sub(r"'(?:s|re|ve)\b", "", clause[:m.start()])
+            lead = re.sub(r"'(?:s|re|ve)\b|\bi (?=can confirm\b|confirm\b)", "", clause[:m.start()])
             words = re.findall(r"[\w']+", lead)
             # "is it fixed" asks, even without a question mark.
             asks = re.match(r"\s*(?:is|are|has|have) (?:it|this|that|these|those|they|all|everything|both)\b", lead)
@@ -195,6 +195,7 @@ if __name__ == "__main__":
             "It's resolved", "<@42> This is resolved, please close it", "Ah is fixed", "seems fixed now", "Works for me now", "Has been fixed",
             "This works very well thank you, i like this", "Tested and this works. Resolved, please close this one",
             "Tried it and it\u2019s working much better now, we can close this", "Use pc with Firefox and works great",
+            "I can confirm it works", "Looks like it\u2019s fixed", "it's working this time", "it's working this morning",
             "All seem to be working, so should be good for now. Will report back with anything else. Thanks!",
             "it's fixed now. but I had refreshed the page and everything and got nothing for a minute"):
         assert sounds_resolved(said), said
@@ -204,6 +205,7 @@ if __name__ == "__main__":
             "<@42> stop suggesting resolved things just because someone has positive sentiment in their message",
             "although I thought we fixed the bug where they could get stuck", "I think that all works. Let's do it",
             "so either it got resolved super quickly", "it's working on that now", "Working it out.", "this works if I refresh",
+            "working this out", "working on this", "I fixed the typo in my post",
             "seems to be working a lot better yea, although the element subtexts are a little disorganized"):
         assert not sounds_resolved(said), said
     cut = fit(quote("```\n" + "x\n" * 1500), "\n-# hint")
