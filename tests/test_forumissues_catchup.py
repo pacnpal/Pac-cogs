@@ -81,6 +81,16 @@ async def main():
     msgs[:] = msgs[:2]
     await cog.scan(None, p, {})
     assert p["to_github"] == [] and "catchup" not in p and p["cursor"] == "101", p
+    # "works great" gets asked about closing the issue, unless it's closed already. It's relayed either way.
+    everyone = msgs[:]
+    msgs[:] = [msg(107, POSTER, "works great, thanks!")]
+    thread.last_message_id = 107
+    for state, asked in (("open", 1), ("closed", 0)):
+        p = {"thread_id": "100", "guild_id": "5", "creator_id": str(POSTER), "cursor": "106", "to_github": [],
+             "issue_state": [state, "completed" if state == "closed" else None, False]}
+        await cog.scan(None, p, {"confirm": True, "relay": "all"})
+        assert p["to_github"] == ["107"] and len(p.get("offers", [])) == asked, (state, p)
+    msgs[:] = everyone
     # A post with only its opening message has nothing to read: no mark is left behind to block retiring.
     thread.last_message_id = 100
     p = {"thread_id": "100", "catchup": "90"}
